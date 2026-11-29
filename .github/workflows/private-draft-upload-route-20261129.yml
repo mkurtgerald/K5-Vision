@@ -1,0 +1,41 @@
+name: K5 approved private draft upload route proof
+on:
+  push:
+    branches: [codex/private-draft-upload-route-20261129]
+    paths: [.github/workflows/private-draft-upload-route-20261129.yml]
+permissions:
+  contents: write
+jobs:
+  verify-upload-route:
+    if: ${{ github.repository == 'mkurtgerald/K5-Vision' && github.ref == 'refs/heads/codex/private-draft-upload-route-20261129' }}
+    runs-on: windows-2025
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Verify exact approved draft and transfer small test receipt
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $repo='mkurtgerald/K5-Vision'
+          $rid=462633257
+          $tag='k5-private-beta-transfer-20261129-f0f75069'
+          function Guard-Draft {
+            $raw=& gh api "repos/$repo/releases/$rid"
+            if ($LASTEXITCODE -ne 0) {throw 'Private release metadata unavailable'}
+            $release=$raw | ConvertFrom-Json
+            if ($release.id -ne $rid -or $release.tag_name -cne $tag -or $release.draft -ne $true -or $null -ne $release.published_at) {throw 'Exact approved draft guard failed'}
+          }
+          Guard-Draft
+          $path=Join-Path $env:RUNNER_TEMP 'upload-route-proof.json'
+          $proof=@{schema_version=1;repository=$repo;release_id=$rid;tag=$tag;run_id=$env:GITHUB_RUN_ID;run_attempt=$env:GITHUB_RUN_ATTEMPT;runner_os=$env:RUNNER_OS;runner_environment=$env:RUNNER_ENVIRONMENT;observed_utc=[DateTime]::UtcNow.ToString('o');purpose='Private draft upload route only; no beta qualification';beta_qualified=$false;public_release=$false}
+          [IO.File]::WriteAllText($path,($proof | ConvertTo-Json -Depth 4),[Text.UTF8Encoding]::new($false))
+          $size=(Get-Item -LiteralPath $path).Length
+          $hash=(Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+          $url="https://uploads.github.com/repos/$repo/releases/$rid/assets?name=upload-route-proof.json"
+          $raw=& gh api --method POST $url -H 'Content-Type: application/json' --input $path
+          if ($LASTEXITCODE -ne 0) {throw 'Runner private upload route failed'}
+          $asset=$raw | ConvertFrom-Json
+          if ($asset.name -cne 'upload-route-proof.json' -or $asset.state -cne 'uploaded' -or $asset.size -ne $size -or $asset.digest -cne ('sha256:'+$hash)) {throw 'Uploaded test receipt differs'}
+          Guard-Draft
+          @{asset_id=$asset.id;bytes=$size;sha256=$hash;private_draft_upload_succeeded=$true;beta_qualified=$false} | ConvertTo-Json -Compress
