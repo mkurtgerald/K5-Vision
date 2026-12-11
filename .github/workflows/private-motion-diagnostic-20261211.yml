@@ -1,0 +1,48 @@
+name: K5 private existing Motion diagnostic transfer
+
+on:
+  push:
+    branches: [codex/private-motion-diagnostic-20261211]
+    paths:
+      - .github/workflows/private-motion-diagnostic-20261211.yml
+      - .github/early-motion-transfer/transfer_motion_diagnostic.py
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: k5-private-motion-diagnostic-20261211
+  cancel-in-progress: false
+
+env:
+  K5_PRIVATE_DRAFT_USER_APPROVED: 'yes'
+  GH_TOKEN: ${{ github.token }}
+  GITHUB_TOKEN: ${{ github.token }}
+
+jobs:
+  transfer-existing-motion-diagnostic:
+    if: ${{ github.repository == 'mkurtgerald/K5-Vision' && github.ref == 'refs/heads/codex/private-motion-diagnostic-20261211' && github.event_name == 'push' }}
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - name: Checkout actual diagnostic and inherited private helper source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            /.gitattributes
+            /.github/early-motion-transfer/
+            /.github/private-transfer/private_transfer.py
+          sparse-checkout-cone-mode: false
+      - name: Use exact interpreter
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
+        with:
+          python-version: '3.12.10'
+      - name: Index only the four existing private diagnostic assets
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          & python .github/early-motion-transfer/transfer_motion_diagnostic.py
+          if ($LASTEXITCODE -ne 0) {throw 'Exact private Motion diagnostic transfer refused'}
