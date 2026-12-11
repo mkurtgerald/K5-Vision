@@ -169,15 +169,23 @@ internal static class K5CustodyCacheProof
         string replacement = directory + "-moved";
         using (Custody.CodeAdmissionScope scope = new Custody.CodeAdmissionScope(root, false))
         {
+            currentCase = "rename_pin_admission";
             scope.Admit(Path.Combine(directory, "f0000.bin"));
+            currentCase = "rename_attempt_while_pinned";
             Refused(delegate { Directory.Move(directory, replacement); });
+            currentCase = "rename_original_namespace_unchanged";
             Require(Directory.Exists(directory) && !Directory.Exists(replacement));
+            currentCase = "rename_remaining_leaf_admission";
             scope.Admit(Path.Combine(directory, "f0024.bin"));
+            currentCase = "rename_complete_phase";
             scope.Complete();
+            currentCase = "rename_completed_scope_refuses_reuse";
             Refused(delegate { scope.Admit(directory); });
         }
         // No leaked directory handle may outlive the verification scope.
+        currentCase = "rename_after_scope_disposal";
         Directory.Move(directory, replacement);
+        currentCase = "rename_restore_after_scope_disposal";
         Directory.Move(replacement, directory);
     }
 

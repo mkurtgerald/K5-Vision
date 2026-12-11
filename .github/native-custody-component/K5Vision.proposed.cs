@@ -354,10 +354,11 @@ namespace K5VisionDesktop
                 internal PinnedDirectory(string path)
                 {
                     this.path = path;
-                    // READ_CONTROL | FILE_READ_ATTRIBUTES; READ/WRITE sharing
-                    // allows ordinary system-directory use, but NO DELETE
-                    // sharing prevents replacement or rename of this name.
-                    Handle = OpenDirectory(path, 0x00020080u, 3, IntPtr.Zero, 3,
+                    // FILE_LIST_DIRECTORY | READ_CONTROL | FILE_READ_ATTRIBUTES.
+                    // LIST access engages Windows share checks; metadata-only
+                    // access does not enforce the no-DELETE namespace lease.
+                    // READ/WRITE sharing still allows ordinary directory use.
+                    Handle = OpenDirectory(path, 0x00020081u, 3, IntPtr.Zero, 3,
                         0x02000000u | 0x00200000u, IntPtr.Zero);
                     try
                     {

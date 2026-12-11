@@ -51,5 +51,5 @@ jobs:
           $runner=Join-Path $code 'run_native_custody_cache.py'
           if ((Get-FileHash -LiteralPath $runner -Algorithm SHA256).Hash.ToLowerInvariant() -cne '2a2612cf09c204f0d679d2510dab72d2a5985e6359736a14692ebfbcb67f671d') {throw 'Reviewed component runner bytes differ'}
           $output=Join-Path $env:RUNNER_TEMP ('k5-custody-component-'+$env:GITHUB_RUN_ID+'-'+$env:GITHUB_RUN_ATTEMPT)
-          & python $runner --product (Join-Path $env:GITHUB_WORKSPACE 'product') --candidate-source (Join-Path $code 'K5Vision.proposed.cs') --candidate-sha256 1a2e47678140490050dc3b3dad29f8612bf3b57945bb1bb5383dea4e9afeed42 --driver-sha256 48e5ed0c2319e6787ba13699b19bfbc49d4311b17e524b90a0639184c0b753a2 --expected-product-head 83b8c056348896114a0d7aeb98b457a62142c89a --output $output
+          & python $runner --product (Join-Path $env:GITHUB_WORKSPACE 'product') --candidate-source (Join-Path $code 'K5Vision.proposed.cs') --candidate-sha256 da81a76c540103b8ee76b2f60d7f6be99e3d364866e951d2fc266f67334a659d --driver-sha256 49429c049cbdae28614cb157078a5a6fbbe8c69f98cf28661708e9c0f88a4413 --expected-product-head 83b8c056348896114a0d7aeb98b457a62142c89a --output $output
           if ($LASTEXITCODE -ne 0) {throw 'Native custody component did not pass; no installer admission is implied'}
