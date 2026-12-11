@@ -68,4 +68,9 @@ def test_supervisor_staged_and_final_admission_remain_sealed_and_state_free():
     assert "Process.Start(" not in strict + staged
     assert "VerifyPayload(root, false);" in source
     assert "VerifyPayload(root, true);" in source
-    assert "if (requireFullTree) VerifyTree(root, root, admitted);" in source
+    assert "if (requireFullTree) VerifyTree(root, root, admitted, admission);" in source
+    assert (
+        "using (CodeAdmissionScope admission = new CodeAdmissionScope(root, !requireFullTree))"
+        in source
+    )
+    assert "admission.Complete();" in source

@@ -897,6 +897,122 @@ def test_parent_edge_is_rechecked_after_console_os_custody(monkeypatch, changed)
     assert child_handles and all(handle in kernel.closed for handle in child_handles)
 
 
+@pytest.mark.parametrize("snapshot", [1, 2], ids=["before-custody", "after-custody"])
+def test_exact_signalled_console_disappearance_is_not_admitted_or_killed(monkeypatch, snapshot):
+    cohort, kernel, births = _console_cohort(monkeypatch)
+    original_parents = cohort.native.parents
+    child_identity = 13, births[13]
+    observed = []
+
+    def parents():
+        observed.append(True)
+        if len(observed) == snapshot:
+            handles = [h for h, row in kernel.objects.items() if row["identity"] == child_identity]
+            assert len(handles) == 1
+            kernel.objects[handles[0]]["running"] = False
+            births.pop(13)
+            cohort.native.last_parents.pop(13)
+        return original_parents()
+
+    cohort.native.parents = parents
+    assert {process.pid for process in cohort.snapshot()} == {11, 12}
+    assert len(observed) == snapshot
+    assert not cohort.failed and not cohort.console_pins
+    assert child_identity not in cohort.processes and child_identity not in cohort.ownership_records
+    handles = [h for h, row in kernel.objects.items() if row["identity"] == child_identity]
+    assert handles and all(handle in kernel.closed for handle in handles)
+    assert not cohort.console_individual_termination_used
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "live_child",
+        "wait_error",
+        "changed_child_birth",
+        "birth_query_error",
+        "exit_query_error",
+        "wrong_current_parent",
+        "parent_pid_reused",
+        "parent_query_error",
+        "missing_historical_edge",
+    ],
+)
+def test_missing_console_snapshot_never_waives_live_reused_or_unreadable_identity(
+    monkeypatch, fault
+):
+    cohort, kernel, births = _console_cohort(monkeypatch)
+    original_parents = cohort.native.parents
+    child_identity = 13, births[13]
+    changed = []
+
+    def parents():
+        if not changed:
+            changed.append(True)
+            handles = [h for h, row in kernel.objects.items() if row["identity"] == child_identity]
+            assert len(handles) == 1
+            handle = handles[0]
+            if fault != "live_child":
+                kernel.objects[handle]["running"] = False
+                births.pop(13)
+            cohort.native.last_parents.pop(13)
+            if fault == "wait_error":
+                original = kernel.WaitForSingleObject
+                kernel.WaitForSingleObject = lambda h, t: (
+                    0xFFFFFFFF if h == handle else original(h, t)
+                )
+            elif fault == "changed_child_birth":
+                kernel.objects[handle]["identity"] = (13, child_identity[1] + 1)
+            elif fault == "birth_query_error":
+                original = kernel.GetProcessTimes
+                kernel.GetProcessTimes = lambda h, *args: (
+                    False if h == handle else original(h, *args)
+                )
+            elif fault == "exit_query_error":
+                original = kernel.GetExitCodeProcess
+                kernel.GetExitCodeProcess = lambda h, out: (
+                    False if h == handle else original(h, out)
+                )
+            elif fault == "wrong_current_parent":
+                cohort.native.last_parents[13] = 99
+            elif fault == "parent_pid_reused":
+                parent_pin = next(iter(cohort.parent_pins.values()))
+                kernel.objects[parent_pin.handle]["running"] = False
+                births[12] += 1
+            elif fault == "parent_query_error":
+
+                def unavailable(_pid):
+                    raise OSError("Native parent query unavailable")
+
+                cohort.native.parent_creation = unavailable
+            elif fault == "missing_historical_edge":
+                # The first edge proof was present; invalidation before later
+                # admission must still refuse, even with an exited child.
+                cohort.native.last_identity_edges.pop(child_identity)
+        return original_parents()
+
+    if fault == "missing_historical_edge":
+        original_details = cohort.native.details
+
+        def details(identity):
+            value = original_details(identity)
+            if identity == child_identity:
+                cohort.native.last_identity_edges.pop(child_identity)
+            return value
+
+        cohort.native.details = details
+    cohort.native.parents = parents
+    with pytest.raises((RuntimeError, OSError)):
+        cohort.snapshot()
+    assert cohort.failed and not cohort.console_pins
+    assert child_identity not in cohort.processes
+    child_handles = [
+        h for h, row in kernel.objects.items() if row["identity"][0] == child_identity[0]
+    ]
+    assert all(handle in kernel.closed for handle in child_handles)
+    assert not cohort.console_individual_termination_used
+
+
 @pytest.mark.parametrize("fault", ["sid", "session", "image", "birth", "query"])
 def test_service_parent_pin_independently_rechecks_native_authority_and_closes_on_failure(
     monkeypatch, fault

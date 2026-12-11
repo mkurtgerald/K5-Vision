@@ -977,6 +977,21 @@ def _cleanup_fixture(actions, record, *, primary_error=None):
         pytest.fail("Native time fixture cleanup failed: " + json.dumps(diagnostic), pytrace=False)
 
 
+def _assert_native_time_capabilities(status, *, local_reference_configured=False):
+    """Require resync readiness only after this fixture has selected a local peer."""
+    capabilities = status["capabilities"]
+    assert set(capabilities) == {
+        "configure_ntp",
+        "resynchronize",
+        "requires_interactive_approval",
+    }
+    assert capabilities["configure_ntp"] is True
+    assert capabilities["requires_interactive_approval"] is True
+    assert type(capabilities["resynchronize"]) is bool
+    if local_reference_configured:
+        assert capabilities["resynchronize"] is True
+
+
 def test_native_windows_time_configuration_readback_and_resync_with_restoration(
     record_testsuite_property,
 ):
@@ -1070,11 +1085,9 @@ def test_native_windows_time_configuration_readback_and_resync_with_restoration(
         assert observation["backend_session"] == observation["service_session"] == 0
         assert observation["backend_account_verified"] and observation["service_account_verified"]
         status = client.json("/api/v1/operator/admin/time")
-        assert status["capabilities"] == {
-            "configure_ntp": True,
-            "resynchronize": True,
-            "requires_interactive_approval": True,
-        }
+        # A fresh VM may inherit a public NTP peer. The product correctly
+        # withholds resync until a local reference is explicitly configured.
+        _assert_native_time_capabilities(status)
         proof.update(actual_gui_account_setup=True, installed_service_session_zero=True)
         guard = WindowsTimeConfigurationGuard(profile / "identity", guard_path)
         with guard:
@@ -1148,6 +1161,7 @@ def test_native_windows_time_configuration_readback_and_resync_with_restoration(
             assert configured["host"]["mode"] == "manual"
             assert configured["host"]["ntp_servers"] == [_NTP_ADDRESS]
             assert configured["host"]["service_running"] is True
+            _assert_native_time_capabilities(configured, local_reference_configured=True)
             assert windows_configuration()["ntp_servers"] == [_NTP_ADDRESS]
             assert windows_configuration()["mode"] == "manual"
             proof["native_configuration_readback"] = True

@@ -312,3 +312,51 @@ def test_secondary_cleanup_errors_are_finite_and_do_not_skip_later_cleanup():
     assert diagnostic["cleanup_error_type"] == "other"
     assert diagnostic["cleanup_timeout"] is False
     assert "PrivateError" not in records[0] and "credential" not in records[0]
+
+
+@pytest.mark.parametrize("resynchronize", [False, True])
+def test_initial_time_capabilities_do_not_assume_a_local_ntp_reference(resynchronize):
+    status = {
+        "capabilities": {
+            "configure_ntp": True,
+            "resynchronize": resynchronize,
+            "requires_interactive_approval": True,
+        }
+    }
+    _HELPERS._assert_native_time_capabilities(status)
+
+
+def test_configured_local_reference_requires_real_resync_capability():
+    status = {
+        "capabilities": {
+            "configure_ntp": True,
+            "resynchronize": True,
+            "requires_interactive_approval": True,
+        }
+    }
+    _HELPERS._assert_native_time_capabilities(status, local_reference_configured=True)
+    status["capabilities"]["resynchronize"] = False
+    with pytest.raises(AssertionError):
+        _HELPERS._assert_native_time_capabilities(status, local_reference_configured=True)
+
+
+@pytest.mark.parametrize(
+    "name,value",
+    [
+        ("configure_ntp", False),
+        ("requires_interactive_approval", False),
+        ("resynchronize", None),
+        ("resynchronize", 1),
+    ],
+)
+def test_native_time_capabilities_cannot_hide_missing_controls(name, value):
+    status = {
+        "capabilities": {
+            "configure_ntp": True,
+            "resynchronize": True,
+            "requires_interactive_approval": True,
+        }
+    }
+    status["capabilities"][name] = value
+    with pytest.raises(AssertionError):
+        _HELPERS._assert_native_time_capabilities(status)

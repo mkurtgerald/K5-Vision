@@ -740,22 +740,40 @@ class NativeProcessTree:
             if not transferred and not self.api.CloseHandle(handle):
                 raise RuntimeError("Untransferred service parent handle could not be released")
 
-    def _verify_console_parent(self, identity, parent, parent_kind, service_sid, parent_pin):
+    def _verify_console_parent(
+        self, identity, parent, parent_kind, service_sid, parent_pin, child_handle
+    ):
         if (
             not isinstance(parent_pin, PinnedServiceParent)
             or parent_pin.native is not self
             or parent_kind not in {"python", "mediamtx", "caddy"}
             or self.last_identity_edges.get(identity) != parent
-            or self.parents().get(identity[0]) != parent[0]
         ):
             raise RuntimeError("Console host exact admitted parent edge differs")
         parent_pin.validate(parent, parent_kind, service_sid)
+        observed_parent = self.parents().get(identity[0])
         current_birth = self.parent_creation(parent[0])
         if current_birth is not None:
             if current_birth != parent[1]:
                 raise RuntimeError("Console host parent PID has a different occupant")
         elif not parent_pin.exited():
             raise RuntimeError("Console host original parent liveness is unavailable")
+        if observed_parent != parent[0]:
+            # A short-lived conhost can exit between the original handle's
+            # live check and this fresh topology snapshot. Discard only that
+            # exact, signalled child object; never admit or terminate it, and
+            # never treat a live/mismatched/unreadable edge as disappearance.
+            if observed_parent is None:
+                state = self.api.WaitForSingleObject(child_handle, 0)
+                if state == 0 and self._handle_creation(child_handle) == identity[1]:
+                    code = wintypes.DWORD()
+                    if not self.api.GetExitCodeProcess(child_handle, ctypes.byref(code)):
+                        raise OSError("Original console host exit query failed")
+                    if code.value != 259:
+                        raise ProcessLookupError(
+                            "Original console host exited before edge admission"
+                        )
+            raise RuntimeError("Console host exact admitted parent edge differs")
 
     def admit_console_host(self, identity, parent, parent_kind, service_sid, *, parent_pin):
         handle = self.api.OpenProcess(0x00101000, False, identity[0])
@@ -765,14 +783,18 @@ class NativeProcessTree:
         try:
             if self._handle_birth(handle) != identity[1]:
                 raise ProcessLookupError("Console host changed before admission")
-            self._verify_console_parent(identity, parent, parent_kind, service_sid, parent_pin)
+            self._verify_console_parent(
+                identity, parent, parent_kind, service_sid, parent_pin, handle
+            )
             details = self.details(identity)
             if details["sid"] != service_sid or details["session"] != 0:
                 raise RuntimeError("Console host native authority was not admitted")
             facts = admit_system_console_file(details["image"], self.system_directory())
             if self._handle_birth(handle) != identity[1]:
                 raise ProcessLookupError("Console host changed during admission")
-            self._verify_console_parent(identity, parent, parent_kind, service_sid, parent_pin)
+            self._verify_console_parent(
+                identity, parent, parent_kind, service_sid, parent_pin, handle
+            )
             facts.update(
                 admitted_parent_identity_verified=True,
                 parent_pid=parent[0],

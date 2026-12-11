@@ -318,6 +318,229 @@ namespace K5VisionDesktop
             }
         }
 
+        // A scope belongs to one code validation and one immutable trust policy.
+        // Directory names stay pinned while their admissions are reused; every
+        // file retains its own ACL admission and content check. Generic private
+        // and machine-data custody above deliberately does not use this scope.
+        internal sealed class CodeAdmissionScope : IDisposable
+        {
+            [StructLayout(LayoutKind.Sequential)]
+            private struct DirectoryIdentity
+            {
+                internal uint Attributes;
+                internal System.Runtime.InteropServices.ComTypes.FILETIME Creation, Access, Write;
+                internal uint VolumeSerial, SizeHigh, SizeLow, Links, IndexHigh, IndexLow;
+            }
+            [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, EntryPoint = "CreateFileW")]
+            private static extern SafeFileHandle OpenDirectory(string path, uint access, uint share,
+                IntPtr security, uint creation, uint flags, IntPtr template);
+            [DllImport("kernel32.dll", SetLastError = true, EntryPoint = "GetFileInformationByHandle")]
+            private static extern bool ReadIdentity(SafeFileHandle handle, out DirectoryIdentity identity);
+            [DllImport("kernel32.dll", SetLastError = true)]
+            private static extern uint GetFileType(SafeFileHandle handle);
+            [DllImport("advapi32.dll", SetLastError = true)]
+            private static extern uint GetSecurityInfo(SafeFileHandle handle, uint kind, uint information,
+                out IntPtr owner, out IntPtr group, out IntPtr dacl, out IntPtr sacl, out IntPtr descriptor);
+            [DllImport("advapi32.dll", SetLastError = true)]
+            private static extern uint GetSecurityDescriptorLength(IntPtr descriptor);
+            [DllImport("kernel32.dll", SetLastError = true)]
+            private static extern IntPtr LocalFree(IntPtr value);
+
+            private sealed class PinnedDirectory : IDisposable
+            {
+                internal readonly SafeFileHandle Handle;
+                internal readonly DirectoryIdentity Identity;
+                private readonly string path;
+                internal PinnedDirectory(string path)
+                {
+                    this.path = path;
+                    // FILE_LIST_DIRECTORY | READ_CONTROL | FILE_READ_ATTRIBUTES.
+                    // LIST access engages Windows share checks; metadata-only
+                    // access does not enforce the no-DELETE namespace lease.
+                    // READ/WRITE sharing still allows ordinary directory use.
+                    Handle = OpenDirectory(path, 0x00020081u, 3, IntPtr.Zero, 3,
+                        0x02000000u | 0x00200000u, IntPtr.Zero);
+                    try
+                    {
+                        DirectoryIdentity identity;
+                        if (Handle == null || Handle.IsInvalid || GetFileType(Handle) != 1 ||
+                            !ReadIdentity(Handle, out identity) ||
+                            (identity.Attributes & 0x10u) == 0 || (identity.Attributes & 0x400u) != 0)
+                            throw new InvalidOperationException();
+                        Identity = identity;
+                    }
+                    catch { if (Handle != null) Handle.Dispose(); throw; }
+                }
+                internal void CheckIdentity()
+                {
+                    DirectoryIdentity current;
+                    if (Handle.IsClosed || Handle.IsInvalid || GetFileType(Handle) != 1 ||
+                        !ReadIdentity(Handle, out current) ||
+                        (current.Attributes & 0x10u) == 0 || (current.Attributes & 0x400u) != 0 ||
+                        current.VolumeSerial != Identity.VolumeSerial ||
+                        current.IndexHigh != Identity.IndexHigh || current.IndexLow != Identity.IndexLow)
+                        throw new InvalidOperationException();
+                }
+                internal void CheckNamedIdentity(string requestedPath)
+                {
+                    CheckIdentity();
+                    if (String.Equals(path, requestedPath, StringComparison.Ordinal)) return;
+                    // OrdinalIgnoreCase preserves the existing Windows path
+                    // policy, but a case-sensitive directory must not turn a
+                    // spelling alias into an unchecked second object.
+                    using (PinnedDirectory alias = new PinnedDirectory(requestedPath))
+                        if (alias.Identity.VolumeSerial != Identity.VolumeSerial ||
+                            alias.Identity.IndexHigh != Identity.IndexHigh || alias.Identity.IndexLow != Identity.IndexLow)
+                            throw new InvalidOperationException();
+                }
+                internal DirectorySecurity Security()
+                {
+                    CheckIdentity();
+                    IntPtr owner, group, dacl, sacl, descriptor;
+                    if (GetSecurityInfo(Handle, 1, 5, out owner, out group, out dacl, out sacl, out descriptor) != 0 ||
+                        descriptor == IntPtr.Zero) throw new InvalidOperationException();
+                    try
+                    {
+                        uint length = GetSecurityDescriptorLength(descriptor);
+                        if (length == 0 || length > 1024 * 1024) throw new InvalidOperationException();
+                        byte[] raw = new byte[(int)length];
+                        Marshal.Copy(descriptor, raw, 0, raw.Length);
+                        DirectorySecurity security = new DirectorySecurity();
+                        security.SetSecurityDescriptorBinaryForm(raw,
+                            AccessControlSections.Access | AccessControlSections.Owner);
+                        return security;
+                    }
+                    finally { LocalFree(descriptor); }
+                }
+                public void Dispose() { Handle.Dispose(); }
+            }
+
+            private readonly string root;
+            private readonly string driveMapping;
+            private readonly HashSet<string> trusted = new HashSet<string>(new[] {
+                "S-1-5-18", "S-1-5-32-544", TrustedInstaller });
+            private readonly Dictionary<string, PinnedDirectory> directories =
+                new Dictionary<string, PinnedDirectory>(StringComparer.OrdinalIgnoreCase);
+            private uint? volumeSerial;
+            private bool completed, failed, disposed;
+
+            internal CodeAdmissionScope(string applicationRoot, bool stagingOwner)
+            {
+                root = OrdinaryAbsolute(applicationRoot);
+                driveMapping = Mapping();
+                if (stagingOwner && new WindowsPrincipal(WindowsIdentity.GetCurrent())
+                    .IsInRole(WindowsBuiltInRole.Administrator)) trusted.Add(Program.Sid);
+                try { PinDirectory(root); }
+                catch { Dispose(); throw; }
+            }
+            private string Mapping()
+            {
+                StringBuilder device = new StringBuilder(512);
+                if (QueryDosDevice(root.Substring(0, 2), device, device.Capacity) == 0 ||
+                    !device.ToString().StartsWith("\\Device\\HarddiskVolume", StringComparison.Ordinal))
+                    throw new InvalidOperationException();
+                return device.ToString();
+            }
+            private void Active()
+            {
+                if (disposed || completed || failed) throw new InvalidOperationException();
+            }
+            private void CheckMapping()
+            {
+                if (!String.Equals(Mapping(), driveMapping, StringComparison.Ordinal))
+                    throw new InvalidOperationException();
+            }
+            private void CheckSecurity(FileSystemSecurity security, string path)
+            {
+                string owner = security.GetOwner(typeof(SecurityIdentifier)).Value;
+                if (!trusted.Contains(owner)) throw new InvalidOperationException();
+                bool within = String.Equals(path, root, StringComparison.OrdinalIgnoreCase) ||
+                    path.StartsWith(root + "\\", StringComparison.OrdinalIgnoreCase);
+                uint forbidden = within ? 0x510D0156u : 0x510D0150u;
+                foreach (FileSystemAccessRule rule in security.GetAccessRules(true, true, typeof(SecurityIdentifier)))
+                {
+                    if (rule.AccessControlType != AccessControlType.Allow ||
+                        (rule.PropagationFlags & PropagationFlags.InheritOnly) != 0) continue;
+                    string sid = rule.IdentityReference.Value;
+                    if (sid == "S-1-3-4") sid = owner;
+                    if (!trusted.Contains(sid) && ((uint)rule.FileSystemRights & forbidden) != 0)
+                        throw new InvalidOperationException();
+                }
+            }
+            private void PinDirectory(string path)
+            {
+                // Reuse only the ACL decision. Every admission still observes
+                // ordinary identity/reparse attributes of ALL ancestors.
+                string parent = Path.GetDirectoryName(path);
+                if (!String.IsNullOrEmpty(parent)) PinDirectory(parent);
+                PinnedDirectory existing;
+                if (directories.TryGetValue(path, out existing))
+                {
+                    existing.CheckNamedIdentity(path);
+                    return;
+                }
+                PinnedDirectory current = new PinnedDirectory(path);
+                try
+                {
+                    if (volumeSerial.HasValue && current.Identity.VolumeSerial != volumeSerial.Value)
+                        throw new InvalidOperationException();
+                    CheckSecurity(current.Security(), path);
+                    CheckMapping();
+                    if (!volumeSerial.HasValue) volumeSerial = current.Identity.VolumeSerial;
+                    directories.Add(path, current);
+                    current = null;
+                }
+                finally { if (current != null) current.Dispose(); }
+            }
+            internal void Admit(string path)
+            {
+                Active();
+                try
+                {
+                    path = OrdinaryAbsolute(path);
+                    if (!String.Equals(path, root, StringComparison.OrdinalIgnoreCase) &&
+                        !path.StartsWith(root + "\\", StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidOperationException();
+                    CheckMapping();
+                    PinnedDirectory existing;
+                    if (directories.TryGetValue(path, out existing)) PinDirectory(path);
+                    else
+                    {
+                        PinDirectory(Path.GetDirectoryName(path));
+                        FileAttributes attributes = File.GetAttributes(path);
+                        if ((attributes & FileAttributes.ReparsePoint) != 0) throw new InvalidOperationException();
+                        if ((attributes & FileAttributes.Directory) != 0) PinDirectory(path);
+                        else CheckSecurity(File.GetAccessControl(path,
+                            AccessControlSections.Access | AccessControlSections.Owner), path);
+                    }
+                }
+                catch { failed = true; throw; }
+            }
+            internal void Complete()
+            {
+                Active();
+                try
+                {
+                    CheckMapping();
+                    foreach (KeyValuePair<string, PinnedDirectory> entry in directories)
+                    {
+                        entry.Value.CheckIdentity();
+                        CheckSecurity(entry.Value.Security(), entry.Key);
+                    }
+                    CheckMapping();
+                    completed = true;
+                }
+                catch { failed = true; throw; }
+            }
+            public void Dispose()
+            {
+                if (disposed) return;
+                disposed = true;
+                foreach (PinnedDirectory directory in directories.Values) directory.Dispose();
+                directories.Clear();
+            }
+        }
+
         internal static string Sha256(byte[] bytes)
         {
             using (SHA256 algorithm = SHA256.Create())
@@ -336,9 +559,11 @@ namespace K5VisionDesktop
 
         private static void VerifyPayload(string root, bool requireFullTree)
         {
-            AdmitPath(root, root, false, null, !requireFullTree);
+            using (CodeAdmissionScope admission = new CodeAdmissionScope(root, !requireFullTree))
+            {
+            admission.Admit(root);
             string manifestPath = Path.Combine(root, "payload-manifest.json");
-            AdmitPath(manifestPath, root, false, null, !requireFullTree);
+            admission.Admit(manifestPath);
             if (new FileInfo(manifestPath).Length > 4 * 1024 * 1024) throw new InvalidOperationException();
             byte[] bytes = File.ReadAllBytes(manifestPath);
             if (Sha256(bytes) != PayloadIdentity.ManifestSha256) throw new InvalidOperationException();
@@ -354,7 +579,7 @@ namespace K5VisionDesktop
                     relative.Split('/').Any(part => part == ".." || part == "." || part.Length == 0) ||
                     !admitted.Add(relative)) throw new InvalidOperationException();
                 string target = Path.Combine(root, relative.Replace('/', '\\'));
-                AdmitPath(target, root, false, null, !requireFullTree);
+                admission.Admit(target);
                 using (FileStream stream = new FileStream(target, FileMode.Open, FileAccess.Read, FileShare.Read))
                 using (SHA256 hash = SHA256.Create())
                 {
@@ -372,16 +597,19 @@ namespace K5VisionDesktop
                 throw new InvalidOperationException();
             foreach (string bootstrap in new[] { "K5Vision.exe", "payload-manifest.json", "unins000.exe", "unins000.dat", "unins000.msg" })
                 admitted.Add(bootstrap);
-            if (requireFullTree) VerifyTree(root, root, admitted);
+            if (requireFullTree) VerifyTree(root, root, admitted, admission);
+            admission.Complete();
+            }
         }
 
-        private static void VerifyTree(string directory, string root, HashSet<string> admitted)
+        private static void VerifyTree(string directory, string root, HashSet<string> admitted,
+            CodeAdmissionScope admission)
         {
-            AdmitCode(directory, root);
+            admission.Admit(directory);
             foreach (string entry in Directory.GetFileSystemEntries(directory))
             {
-                AdmitCode(entry, root);
-                if (Directory.Exists(entry)) VerifyTree(entry, root, admitted);
+                admission.Admit(entry);
+                if (Directory.Exists(entry)) VerifyTree(entry, root, admitted, admission);
                 else if (!admitted.Contains(entry.Substring(root.Length + 1).Replace('\\', '/')))
                     throw new InvalidOperationException();
             }
