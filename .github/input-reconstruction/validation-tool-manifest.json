@@ -1,0 +1,79 @@
+{
+  "schema_version": 1,
+  "scope": "Private Windows qualification only; product runtime and sealed runtime are not changed",
+  "source_head": "5965544def8dba84fd0c60f246d474f4d62f9f54",
+  "ffmpeg_archive": "tools/ffmpeg-9.0.2-essentials_build.zip",
+  "person_fixture": "fixtures/omz-person-example.png",
+  "files": [
+    {
+      "path": "fixtures/omz-person-example.png",
+      "bytes": 553577,
+      "sha256": "2be4dfa4d874e5f7929bebd1baf401e2ee630c4bf36cead7a2f8d5421d583959"
+    },
+    {
+      "path": "tools/ffmpeg-9.0.2-essentials_build.zip",
+      "bytes": 114768076,
+      "sha256": "60f467265b1e312373dbcd92200c2618a74850f98d3d078e94296bb3fa2047ba"
+    },
+    {
+      "path": "wheels/certifi-2026.10.23-py3-none-any.whl",
+      "bytes": 135082,
+      "sha256": "e9b54de76e530bb6cf0ccd036787103acb58fd42ba930ea8bf948ddbaa2f61d1"
+    },
+    {
+      "path": "wheels/colorama-0.4.6-py2.py3-none-any.whl",
+      "bytes": 25335,
+      "sha256": "4f1d9991f5acc0ca119f9d443620b77f9d6b33703e51011c16baf57afb285fc6"
+    },
+    {
+      "path": "wheels/coverage-7.17.0-cp312-cp312-win_amd64.whl",
+      "bytes": 228325,
+      "sha256": "88a1a9fb0075b83389dd9b403bb3fce976031b3c2aa0e05e3e57143cf639de69"
+    },
+    {
+      "path": "wheels/greenlet-3.5.6-cp312-cp312-win_amd64.whl",
+      "bytes": 324203,
+      "sha256": "7ac4abb3877c43af320392c664774eef6fa2cc063c79a55fc02d844a3cbe7395"
+    },
+    {
+      "path": "wheels/httpcore-1.0.9-py3-none-any.whl",
+      "bytes": 78784,
+      "sha256": "2d400746a40668fc9dec9810239072b40b4484b640a8c38fd654a024c7a1bf55"
+    },
+    {
+      "path": "wheels/httpx-0.28.1-py3-none-any.whl",
+      "bytes": 73517,
+      "sha256": "d909fcccc110f8c7faf814ca82a9a4d816bc5a6dbfea25d6591d6985b8ba59ad"
+    },
+    {
+      "path": "wheels/iniconfig-2.3.1-py3-none-any.whl",
+      "bytes": 7552,
+      "sha256": "9121e2c1fdb355232495be3194c8dfe87ccc2d5dee45947b78e68f499790d7a7"
+    },
+    {
+      "path": "wheels/playwright-1.58.0-py3-none-win_amd64.whl",
+      "bytes": 36816005,
+      "sha256": "a2bf639d0ce33b3ba38de777e08697b0d8f3dc07ab6802e4ac53fb65e3907af8"
+    },
+    {
+      "path": "wheels/pyee-13.0.1-py3-none-any.whl",
+      "bytes": 15659,
+      "sha256": "af2f8fede4171ef667dfded53f96e2ed0d6e6bd7ee3bb46437f77e3b57689228"
+    },
+    {
+      "path": "wheels/pygments-2.21.0-py3-none-any.whl",
+      "bytes": 1250147,
+      "sha256": "2363c69b61c4a97c838da3b130dcd6468f4848992b21a82f2a63ec34377137d9"
+    },
+    {
+      "path": "wheels/pytest-8.4.2-py3-none-any.whl",
+      "bytes": 365750,
+      "sha256": "872f880de3fc3a5bdc88a11b39c9710c3497a547cfa9320bc3c5e62fbf272e79"
+    },
+    {
+      "path": "wheels/pytest_cov-6.3.0-py3-none-any.whl",
+      "bytes": 25115,
+      "sha256": "440db28156d2468cafc0415b4f8e50856a0d11faefa38f30906048fe490f1749"
+    }
+  ]
+}
