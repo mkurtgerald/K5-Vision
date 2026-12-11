@@ -1,0 +1,41 @@
+name: K5 native Framework hash provider measurement
+
+on:
+  push:
+    branches: [codex/native-hash-benchmark-20261211]
+    paths:
+      - .github/workflows/native-hash-benchmark-20261211.yml
+      - .github/native-hash-benchmark/**
+
+permissions:
+  contents: read
+
+jobs:
+  measure-framework-hashing:
+    if: ${{ github.repository == 'mkurtgerald/K5-Vision' && github.ref == 'refs/heads/codex/native-hash-benchmark-20261211' && github.event_name == 'push' }}
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - name: Checkout exact measurement source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            /.github/native-hash-benchmark/
+          sparse-checkout-cone-mode: false
+      - name: Compile and measure actual native Framework providers
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if ($env:GITHUB_ACTIONS -cne 'true' -or $env:GITHUB_REPOSITORY -cne 'mkurtgerald/K5-Vision' -or $env:GITHUB_REF -cne 'refs/heads/codex/native-hash-benchmark-20261211' -or $env:GITHUB_EVENT_NAME -cne 'push' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted') {throw 'Actual native benchmark scope differs'}
+          $compiler=Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          $source=Join-Path $env:GITHUB_WORKSPACE '.github/native-hash-benchmark/HashProviderBenchmark.cs'
+          $work=Join-Path $env:RUNNER_TEMP ('k5-native-hash-measurement-'+$env:GITHUB_RUN_ID+'-'+$env:GITHUB_RUN_ATTEMPT)
+          if (!(Test-Path -LiteralPath $compiler -PathType Leaf) -or (Test-Path -LiteralPath $work)) {throw 'Pinned Framework compiler or fresh computation directory unavailable'}
+          New-Item -ItemType Directory -Path $work | Out-Null
+          $program=Join-Path $work 'HashProviderBenchmark.exe'
+          & $compiler /nologo /optimize+ /platform:x64 /target:exe /out:$program $source
+          if ($LASTEXITCODE -ne 0) {throw 'Native Framework measurement source did not compile'}
+          & $program
+          if ($LASTEXITCODE -ne 0) {throw 'Native Framework hash equality or scope measurement failed'}
