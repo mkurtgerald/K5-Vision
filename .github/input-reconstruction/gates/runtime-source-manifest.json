@@ -1,0 +1,153 @@
+{
+  "schema_version": 1,
+  "source_head": "6431a97cebf1653355c0d1ed83b8b8e3253bbf63",
+  "source_file_count": 822,
+  "qualification_lanes": [
+    "focused-setup",
+    "focused-onvif",
+    "focused-cameras",
+    "camera",
+    "motion",
+    "service",
+    "time",
+    "clock1",
+    "clock2",
+    "upgrade",
+    "boot",
+    "integration-admission",
+    "rollback",
+    "rollback-boot"
+  ],
+  "runtime_files": [
+    {
+      "path": "boot_upgrade/boot-tool-manifest.json",
+      "bytes": 2268,
+      "sha256": "f54e3ac727d59eaea944be2d4f542679840076cf0cd42ae81d766219e8e3cdea"
+    },
+    {
+      "path": "boot_upgrade/boot_gate.py",
+      "bytes": 4028,
+      "sha256": "bfbec001788290632175101ab52db20e255020daf4fbcabf0976f695c1934d05"
+    },
+    {
+      "path": "boot_upgrade/build_legacy_baseline.py",
+      "bytes": 10657,
+      "sha256": "a53f12cf075bdb93523e3266e656a571456d21a06f32f76d8471405fd021a4cb"
+    },
+    {
+      "path": "boot_upgrade/positive-ntp/Invoke-OwnedPositiveNativeTime.ps1",
+      "bytes": 20475,
+      "sha256": "f7a4a4bdee73690977ec3c75eca6e044899fbf4abe74a4592dbe2ef9994ebd54"
+    },
+    {
+      "path": "boot_upgrade/positive-ntp/positive-ntp-tools.json",
+      "bytes": 580,
+      "sha256": "0d988d1e0b6036a63426fded40d2ae4c5aea178fac0fca15d8e9d6638430a5bb"
+    },
+    {
+      "path": "boot_upgrade/positive-ntp/positive_ntp_guest.py",
+      "bytes": 18324,
+      "sha256": "dcddad902d0c93b96c5866b2f493226a89727aa1ccbd74927f1da27ad7166b33"
+    },
+    {
+      "path": "boot_upgrade/positive-ntp/positive_ntp_host.py",
+      "bytes": 7716,
+      "sha256": "92e0621ad0a47c34e6e46ef2a7b4aefb649b708d8fb260edb0ae8b1624392fc7"
+    },
+    {
+      "path": "boot_upgrade/positive_ntp_receipt.py",
+      "bytes": 4080,
+      "sha256": "45e2148b3bb737fc6144e2b8431b7432f07a36aa0509fccb711118b62b821e33"
+    },
+    {
+      "path": "boot_upgrade/prepare_positive_ntp.py",
+      "bytes": 7345,
+      "sha256": "835bcc8602dc7360b17142115545b582f0786ffd9c2089380cba3f91d9cd1c8f"
+    },
+    {
+      "path": "boot_upgrade/qa/probe_windows_guest_recording.ps1",
+      "bytes": 121350,
+      "sha256": "31bfe2b1b1be7f5b7a90dbbe2825b1d442bdf15cc11857119ab9895c3e4071b9"
+    },
+    {
+      "path": "boot_upgrade/qa/windows_guest_boot_sequence_controls.ps1",
+      "bytes": 6175,
+      "sha256": "84204b182165214c3cf46558ff812c87892b6213a0529d7641a2ea3606cb48c0"
+    },
+    {
+      "path": "boot_upgrade/qa/windows_guest_bootstrap.cs",
+      "bytes": 27811,
+      "sha256": "b8ef1a885d876d0a66833b3350221bd66794f972843e418815628278b9163909"
+    },
+    {
+      "path": "boot_upgrade/qa/windows_guest_bootstrap_controls.cs",
+      "bytes": 5544,
+      "sha256": "4757e92ab04d387d9d04f0572949c1224dbfa2f25222cb5680290577ec30c837"
+    },
+    {
+      "path": "boot_upgrade/qa/windows_guest_logon_identity_controls.ps1",
+      "bytes": 8988,
+      "sha256": "7cdaac46bfb21e52a0fe717683adc52f3192ccf860d7cc2561acfbb89482f1fb"
+    },
+    {
+      "path": "boot_upgrade/qa/windows_guest_witness.ps1",
+      "bytes": 69054,
+      "sha256": "d45055119637a5fb5a2849e8ba4871b2012875e33d79d639f79355a9c9a9b419"
+    },
+    {
+      "path": "boot_upgrade/run_legacy_upgrade.ps1",
+      "bytes": 5898,
+      "sha256": "41bfc5147d1ee06b4a06440f3b774a9f351ca06c90d53117f286909c2e3bf915"
+    },
+    {
+      "path": "boot_upgrade/run_planned_boot.ps1",
+      "bytes": 16629,
+      "sha256": "8c74c61bd21ddacd4ed4d114bc54b6170b9a3d2ea682c808098c82843256e0b1"
+    },
+    {
+      "path": "boot_upgrade/upgrade_gate.py",
+      "bytes": 2647,
+      "sha256": "d4f07da2813396698b265f6c8df6cbd20993f05cfa9260470196a5c223443a2d"
+    },
+    {
+      "path": "clock/private_clock.py",
+      "bytes": 6990,
+      "sha256": "c58bb619fd577508abedc1bc118110b28cce10505bbd608339973d0a430b6b37"
+    },
+    {
+      "path": "gate-plan.json",
+      "bytes": 4953,
+      "sha256": "b35e38a588be3cacf8164ff48d795969f344fca71b322f819c185779b2cb9d1f"
+    },
+    {
+      "path": "gate_runner.py",
+      "bytes": 23243,
+      "sha256": "13a749a99bd06f1e47c4a33d8a67692bd031077b32b4d1e2e1f067207f88c201"
+    },
+    {
+      "path": "private_beta.py",
+      "bytes": 22165,
+      "sha256": "a7c09a7fdc642c02f07ad7ba58ccb2bc13f59b994c4f14e32c1ac1af4bfd7fff"
+    },
+    {
+      "path": "rollback/fault_fixture.py",
+      "bytes": 6392,
+      "sha256": "ba60e822f06dfd75d11c285e8f92aa27b537342cac3eb94a13cc8779ec9f2448"
+    },
+    {
+      "path": "rollback/guest_pending_update.py",
+      "bytes": 15953,
+      "sha256": "be7ea4ec2cb31622308870a291393bf3a1ca7d11eb79a82a7db3e02d69abb2e3"
+    },
+    {
+      "path": "rollback/pending_boot.py",
+      "bytes": 16244,
+      "sha256": "baa127cace28bd1841807a586b23a460f8237c5c6ac5f6570415d7558c522a39"
+    },
+    {
+      "path": "rollback/stage_pending_boot.py",
+      "bytes": 6038,
+      "sha256": "4674ae9d580767d296a305e7c1de21bb6cb371322d2d20498284c53f16d593fc"
+    }
+  ]
+}

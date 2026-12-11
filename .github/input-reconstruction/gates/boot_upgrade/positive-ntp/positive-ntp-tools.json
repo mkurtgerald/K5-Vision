@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "scope": "Owned private host/guest positive native NTP fixture; no absolute UTC or GUI claim",
+  "files": {
+    "positive_ntp_host.py": {
+      "bytes": 7716,
+      "sha256": "92e0621ad0a47c34e6e46ef2a7b4aefb649b708d8fb260edb0ae8b1624392fc7"
+    },
+    "positive_ntp_guest.py": {
+      "bytes": 18324,
+      "sha256": "dcddad902d0c93b96c5866b2f493226a89727aa1ccbd74927f1da27ad7166b33"
+    },
+    "Invoke-OwnedPositiveNativeTime.ps1": {
+      "bytes": 20475,
+      "sha256": "f7a4a4bdee73690977ec3c75eca6e044899fbf4abe74a4592dbe2ef9994ebd54"
+    }
+  }
+}
