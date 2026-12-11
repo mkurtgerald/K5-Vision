@@ -10,6 +10,7 @@ param(
     [Parameter(Mandatory=$true)][string]$FFmpeg,
     [Parameter(Mandatory=$true)][string]$FFprobe,
     [switch]$BootstrapObservation,
+    [switch]$ProvisioningObservation,
     [ValidateSet('hard-reset','planned-shutdown-start')][string]$RebootOperation='hard-reset'
 )
 Set-StrictMode -Version Latest
@@ -524,6 +525,140 @@ function Owned-AddressState {
 function Assert-Publisher {
     if($null -eq $mediaProcess -or $null -eq $publisherProcess -or $mediaProcess.HasExited -or $publisherProcess.HasExited){throw 'Owned generated source ended'}
 }
+function Bootstrap-Remaining($Watch) {
+    $left=720000L-$Watch.ElapsedMilliseconds
+    if($left -le 0){throw [TimeoutException]::new('Original bootstrap budget expired')}
+    return [int][Math]::Max(1,[Math]::Floor($left/1000))
+}
+function Invoke-GuestProvisioningStep([string]$Mode,$Watch) {
+    if($Mode -notin @('Ready','Setup','Arm')){throw 'Guest provisioning mode refused'}
+    $owned=Owned-VM
+    if([string]$owned.State -cne 'Running'){throw 'Owned provisioning VM is not running'}
+    $seconds=[Math]::Min(15,(Bootstrap-Remaining $Watch))
+    if($Mode -eq 'Setup'){$seconds=Bootstrap-Remaining $Watch}
+    $witnessHash=File-Digest (Join-Path $PSScriptRoot 'windows_guest_witness.ps1')
+    $arguments=@($Mode,$ProductHead,$SetupSha256,$witnessHash,$env:GITHUB_SHA,$transfer,$password)
+    $job=Invoke-Command -VMId $vmId -Credential $credential -AsJob -ArgumentList $arguments -ScriptBlock {
+        param($mode,$head,$setupSha,$witnessSha,$harness,$transfer,$password)
+        Set-StrictMode -Version Latest
+        $ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue'
+        if($mode -notin @('Ready','Setup','Arm') -or $head -cnotmatch '^[a-f0-9]{40}$' -or $harness -cnotmatch '^[a-f0-9]{40}$' -or $setupSha -cnotmatch '^[a-f0-9]{64}$' -or $witnessSha -cnotmatch '^[a-f0-9]{64}$' -or [guid]::Parse($transfer).ToString() -cne $transfer){throw 'Provisioning scope refused'}
+        if(-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){throw 'Provisioning administrator required'}
+        $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
+        if($identity.User.Value -cnotmatch '^S-1-5-21-[0-9]+-[0-9]+-[0-9]+-500$' -or $identity.Name.Split('\')[0] -cne [Environment]::MachineName){throw 'Owned local built-in Administrator required'}
+        if(-not ('K5ProvisioningNative' -as [type])){
+        Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+public static class K5ProvisioningNative {
+  [StructLayout(LayoutKind.Sequential)] struct Session { public int Id; public IntPtr Name; public int State; }
+  [DllImport("wtsapi32.dll",SetLastError=true)] static extern bool WTSEnumerateSessionsW(IntPtr server,int reserved,int version,out IntPtr buffer,out int count);
+  [DllImport("wtsapi32.dll",SetLastError=true)] static extern bool WTSQuerySessionInformationW(IntPtr server,int session,int kind,out IntPtr buffer,out int bytes);
+  [DllImport("wtsapi32.dll")] static extern void WTSFreeMemory(IntPtr buffer);
+  public static int InteractiveCount() {
+    IntPtr buffer; int count;
+    if(!WTSEnumerateSessionsW(IntPtr.Zero,0,1,out buffer,out count))throw new Win32Exception();
+    try{if(count<0||count>64)throw new InvalidOperationException();int found=0;
+      for(int i=0;i<count;i++){var entry=(Session)Marshal.PtrToStructure(IntPtr.Add(buffer,i*Marshal.SizeOf(typeof(Session))),typeof(Session));
+        if(entry.Id<=0)continue;IntPtr user;int bytes;
+        if(!WTSQuerySessionInformationW(IntPtr.Zero,entry.Id,5,out user,out bytes))throw new Win32Exception();
+        try{if(bytes<0||bytes>65536)throw new InvalidOperationException();if(bytes>2&&!String.IsNullOrEmpty(Marshal.PtrToStringUni(user)))found++;}finally{WTSFreeMemory(user);}}
+      return found;
+    }finally{WTSFreeMemory(buffer);}
+  }
+}
+'@ | Out-Null
+        }
+        function Prepared-State {
+            $setup=Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\Setup'
+            $image=Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Setup\State'
+            $flags=@{}
+            foreach($name in @('SystemSetupInProgress','OOBEInProgress','SetupType')){
+                $property=$setup.PSObject.Properties[$name]
+                if($null -eq $property -or $property.Value -isnot [int]){throw 'Provisioning state unavailable'}
+                $flags[$name]=$property.Value
+            }
+            $count=[K5ProvisioningNative]::InteractiveCount()
+            $scheduler=(Get-Service -Name Schedule).Status.ToString()
+            $ready=($flags.SystemSetupInProgress -eq 0 -and $flags.OOBEInProgress -eq 0 -and $flags.SetupType -eq 0 -and $image.ImageState -ceq 'IMAGE_STATE_COMPLETE' -and $scheduler -ceq 'Running' -and $count -eq 0)
+            return @{schema_version=1;mode=$mode;ready=$ready;builtin_administrator_verified=$true;system_setup_in_progress=$flags.SystemSetupInProgress;oobe_in_progress=$flags.OOBEInProgress;setup_type=$flags.SetupType;image_complete=($image.ImageState -ceq 'IMAGE_STATE_COMPLETE');scheduler_running=($scheduler -ceq 'Running');native_interactive_sessions=$count;source_head=$head;setup_sha256=$setupSha;harness_head=$harness;transfer_id=$transfer}
+        }
+        $state=Prepared-State
+        if($mode -eq 'Ready'){return ($state|ConvertTo-Json -Compress)}
+        if(-not $state.ready){throw 'Windows provisioning is incomplete or interactive'}
+        $folder='C:\K5GuestWitness'
+        $configuration=Join-Path $folder 'public-config.json'
+        $witness=Join-Path $folder 'windows_guest_witness.ps1'
+        foreach($path in @($folder,$configuration,$witness,(Join-Path $folder 'K5VisionSetup.exe'))){if((Get-Item -LiteralPath $path).Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'Guest provisioning path alias refused'}}
+        $config=Get-Content -LiteralPath $configuration -Raw|ConvertFrom-Json
+        if($config.schema_version -ne 1 -or $config.transfer_id -cne $transfer -or $config.head_sha -cne $head -or $config.setup_sha256 -cne $setupSha -or $config.harness_head -cne $harness -or $config.witness_sha256 -cne $witnessSha -or $config.phase -cne 'bootstrap' -or (Get-FileHash -LiteralPath $witness -Algorithm SHA256).Hash.ToLowerInvariant() -cne $witnessSha -or (Get-FileHash -LiteralPath (Join-Path $folder 'K5VisionSetup.exe') -Algorithm SHA256).Hash.ToLowerInvariant() -cne $setupSha){throw 'Exact staged provisioning bytes differ'}
+        $taskName='K5GuestProvisioning-'+$transfer
+        if($mode -eq 'Setup'){
+            if($null -ne (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue)){throw 'Setup task already exists'}
+            $action=New-ScheduledTaskAction -Execute (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') -Argument '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File C:\K5GuestWitness\windows_guest_witness.ps1 -Mode Setup'
+            $principal=New-ScheduledTaskPrincipal -UserId SYSTEM -LogonType ServiceAccount -RunLevel Highest
+            Register-ScheduledTask -TaskName $taskName -Action $action -Principal $principal -Force|Out-Null
+            $registered=Get-ScheduledTask -TaskName $taskName
+            if($registered.Principal.UserId -notin @('SYSTEM','S-1-5-18') -or @($registered.Actions).Count -ne 1 -or $registered.Actions[0].Execute -cne $action.Execute -or $registered.Actions[0].Arguments -cne $action.Arguments){throw 'Exact SYSTEM setup task differs'}
+            Start-ScheduledTask -TaskName $taskName
+            $watch=[Diagnostics.Stopwatch]::StartNew()
+            do{
+                $task=Get-ScheduledTask -TaskName $taskName
+                $info=Get-ScheduledTaskInfo -TaskName $taskName
+                if($info.LastRunTime -gt [datetime]'2000-01-01' -and [string]$task.State -cne 'Running' -and $info.LastTaskResult -notin @(267009,267011)){break}
+                if($watch.Elapsed.TotalSeconds -ge 240){throw [TimeoutException]::new('SYSTEM setup task did not complete')}
+                Start-Sleep -Milliseconds 250
+            }while($true)
+            $state.system_setup_task_exit_code=[long]$info.LastTaskResult
+            $state.system_setup_task_completed=($info.LastTaskResult -eq 0)
+            if(-not $state.system_setup_task_completed){return ($state|ConvertTo-Json -Compress)}
+            $stateAfter=Prepared-State
+            if(-not $stateAfter.ready){throw 'Provisioning boundary changed during SYSTEM setup'}
+            Unregister-ScheduledTask -TaskName $taskName -Confirm:$false
+            $state.setup_task_retired=$true
+            return ($state|ConvertTo-Json -Compress)
+        }
+        if([string]::IsNullOrEmpty($password) -or $password.Length -gt 128){throw 'Owned bootstrap credential unavailable'}
+        $entry=Get-Content -LiteralPath (Join-Path $folder 'setup-entry.json') -Raw|ConvertFrom-Json
+        if($entry.system_account_verified -ne $true -or $entry.observer_session -ne 0 -or $entry.setup_session_admitted -ne $true -or (Test-Path -LiteralPath (Join-Path $folder 'setup-failure.json'))){throw 'Original SYSTEM setup was not admitted'}
+        if($null -ne (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue)){throw 'Setup task was not retired'}
+        foreach($name in @('K5GuestWitness-','K5GuestBootstrap-')){if($null -eq (Get-ScheduledTask -TaskName ($name+$transfer))){throw 'Original bootstrap tasks absent'}}
+        $key='HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
+        New-ItemProperty -LiteralPath $key -Name DefaultUserName -Value Administrator -PropertyType String -Force|Out-Null
+        New-ItemProperty -LiteralPath $key -Name DefaultDomainName -Value . -PropertyType String -Force|Out-Null
+        New-ItemProperty -LiteralPath $key -Name DefaultPassword -Value $password -PropertyType String -Force|Out-Null
+        New-ItemProperty -LiteralPath $key -Name AutoLogonCount -Value 1 -PropertyType DWord -Force|Out-Null
+        New-ItemProperty -LiteralPath $key -Name AutoAdminLogon -Value '1' -PropertyType String -Force|Out-Null
+        $state.controlled_bootstrap_armed=$true
+        $state|ConvertTo-Json -Compress
+        & (Join-Path $env:SystemRoot 'System32\shutdown.exe') /r /t 5 /f | Out-Null
+        if($LASTEXITCODE -ne 0){throw 'Owned provisioning restart refused'}
+    }
+    $raw=@(Bounded-Job $job $seconds)
+    if($raw.Count -ne 1 -or $raw[0] -isnot [string] -or $raw[0].Length -gt 4096){throw 'Finite provisioning receipt unavailable'}
+    $value=$raw[0]|ConvertFrom-Json
+    if($value.schema_version -ne 1 -or $value.mode -cne $Mode -or $value.source_head -cne $ProductHead -or $value.setup_sha256 -cne $SetupSha256 -or $value.harness_head -cne $env:GITHUB_SHA -or $value.transfer_id -cne $transfer){throw 'Provisioning receipt scope differs'}
+    $null=Bootstrap-Remaining $Watch
+    return $value
+}
+function Initialize-PreparedGuest($Watch,[bool]$ObservationOnly) {
+    do{
+        $null=Bootstrap-Remaining $Watch
+        $state=$null
+        try{$state=Invoke-GuestProvisioningStep 'Ready' $Watch}catch{$receipt.provisioning_last_error_kind=$_.Exception.GetType().Name}
+        if($null -ne $state){$receipt.provisioning_ready_state=$state;if($state.ready -eq $true){break}}
+        Start-Sleep -Milliseconds 250
+    }while($true)
+    $setup=Invoke-GuestProvisioningStep 'Setup' $Watch
+    $receipt.provisioning_system_setup=$setup
+    if($setup.system_setup_task_completed -ne $true -or $setup.system_setup_task_exit_code -ne 0 -or $setup.setup_task_retired -ne $true){throw 'Prepared SYSTEM setup did not finish'}
+    if($ObservationOnly){return}
+    $armed=Invoke-GuestProvisioningStep 'Arm' $Watch
+    if($armed.controlled_bootstrap_armed -ne $true){throw 'Original controlled bootstrap was not armed'}
+    $receipt.provisioning_controlled_restart=$true
+}
+
 function Kvp-Seal([string]$Phase,[int]$Seconds){
     $watch=[Diagnostics.Stopwatch]::StartNew()
     do{
@@ -926,14 +1061,14 @@ function Read-BootFailureOffline {
         $facts.subphase='owned_task_diagnostics'
         $facts.task_diagnostics=Read-OwnedTaskDiagnostics $diagnosticMount
         $facts.subphase='own_receipts'
-        foreach($name in @('public-config.json','setup-entry.json','setup-failure.json','setup-preflight-failure.json','bootstrap-receipt.json','bootstrap-witness.json','reboot-witness.json','observer-entry-bootstrap.json','observer-stage-bootstrap.json','observer-preflight-failure-bootstrap.json','observer-entry-reboot.json','observer-stage-reboot.json','observer-preflight-failure-reboot.json')){
+        foreach($name in @('public-config.json','provisioning-stage.json','setup-entry.json','setup-failure.json','setup-preflight-failure.json','bootstrap-receipt.json','bootstrap-witness.json','reboot-witness.json','observer-entry-bootstrap.json','observer-stage-bootstrap.json','observer-preflight-failure-bootstrap.json','observer-entry-reboot.json','observer-stage-reboot.json','observer-preflight-failure-reboot.json')){
             $path=Join-Path $diagnosticMount ('K5GuestWitness\'+$name)
             if(-not(Test-Path -LiteralPath $path -PathType Leaf)){continue}
             $info=Get-Item -LiteralPath $path
             if($info.Length -gt 65536 -or ($info.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0){continue}
             try{
                 $parsed=Get-Content -LiteralPath $path -Raw|ConvertFrom-Json;$safe=@{}
-                foreach($field in @('status','phase','stage','failure_stage','error_kind','failure_type','hresult','failure_hresult','native_code','http_status','installer_stage','installer_reason','installer_identity_verified','installer_started','installer_wait_completed','installer_exited','installer_process_running','installer_exit_code','installer_elapsed_ms','installer_state_query_failed','mfa_enabled_before_reboot','mfa_confirmed_via_normal_api','gui_admin_setup','camera_source_enrolled','service_running','gui_client_closed','cleanup_credentials_removed','configuration_valid','system_account_verified','observer_session','setup_session_admitted','observer_session_admitted','logon_audit_enabled','startup_audit_enabled','security_policy_coverage_verified','security_tail_stable','boot_id','previous_boot_id','boot_sequence','previous_boot_sequence','native_boot_sequence_verified','native_boot_sequence_increment_verified')){
+                foreach($field in @('status','phase','stage','failure_stage','error_kind','failure_type','hresult','failure_hresult','native_code','http_status','builtin_administrator_enabled','native_account_enable_exit_code','installer_stage','installer_reason','installer_identity_verified','installer_started','installer_wait_completed','installer_exited','installer_process_running','installer_exit_code','installer_elapsed_ms','installer_state_query_failed','mfa_enabled_before_reboot','mfa_confirmed_via_normal_api','gui_admin_setup','camera_source_enrolled','service_running','gui_client_closed','cleanup_credentials_removed','configuration_valid','system_account_verified','observer_session','setup_session_admitted','observer_session_admitted','logon_audit_enabled','startup_audit_enabled','security_policy_coverage_verified','security_tail_stable','boot_id','previous_boot_id','boot_sequence','previous_boot_sequence','native_boot_sequence_verified','native_boot_sequence_increment_verified')){
                     $property=$parsed.PSObject.Properties[$field]
                     if($null -eq $property){continue};$value=$property.Value
                     if($value -is [bool] -or $value -is [int] -or $value -is [long]){$safe[$field]=$value}
@@ -1175,12 +1310,12 @@ try{
 <unattend xmlns="urn:schemas-microsoft-com:unattend" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State">
  <settings pass="specialize">
  <component name="Microsoft-Windows-Shell-Setup" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS"><ComputerName>K5GUEST</ComputerName><TimeZone>UTC</TimeZone></component>
- <component name="Microsoft-Windows-Deployment" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS"><RunSynchronous><RunSynchronousCommand wcm:action="add"><Order>1</Order><Path>C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File C:\K5GuestWitness\windows_guest_witness.ps1 -Mode Setup</Path><WillReboot>Never</WillReboot></RunSynchronousCommand></RunSynchronous></component>
+ <component name="Microsoft-Windows-Deployment" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS"><RunSynchronous><RunSynchronousCommand wcm:action="add"><Order>1</Order><Path>C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File C:\K5GuestWitness\windows_guest_witness.ps1 -Mode Stage</Path><WillReboot>Never</WillReboot></RunSynchronousCommand></RunSynchronous></component>
  </settings>
  <settings pass="oobeSystem"><component name="Microsoft-Windows-Shell-Setup" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
  <OOBE><HideEULAPage>true</HideEULAPage><HideOnlineAccountScreens>true</HideOnlineAccountScreens><HideWirelessSetupInOOBE>true</HideWirelessSetupInOOBE><ProtectYourPC>3</ProtectYourPC></OOBE>
  <UserAccounts><AdministratorPassword><Value>$escaped</Value><PlainText>true</PlainText></AdministratorPassword></UserAccounts>
- <AutoLogon><Password><Value>$escaped</Value><PlainText>true</PlainText></Password><Enabled>true</Enabled><LogonCount>1</LogonCount><Username>Administrator</Username><Domain>.</Domain></AutoLogon>
+ <AutoLogon><Password><Value>$escaped</Value><PlainText>true</PlainText></Password><Enabled>false</Enabled><LogonCount>0</LogonCount><Username>Administrator</Username><Domain>.</Domain></AutoLogon>
  </component>
  <component name="Microsoft-Windows-International-Core" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS"><InputLocale>0409:00000409</InputLocale><SystemLocale>en-US</SystemLocale><UILanguage>en-US</UILanguage><UserLocale>en-US</UserLocale></component></settings>
 </unattend>
@@ -1216,6 +1351,7 @@ try{
     $rootAcl=Get-Acl -LiteralPath $root
     $rootAcl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($vmSid,'Traverse','ContainerInherit','None','Allow'))
     Set-Acl -LiteralPath $root -AclObject $rootAcl
+    $bootstrapWatch=[Diagnostics.Stopwatch]::StartNew()
     Bounded-Job (Start-VM -VM (Owned-VM) -AsJob) 40|Out-Null
     if($BootstrapObservation){
         # Separate infrastructure diagnosis: no bootstrap seal is accepted, no
@@ -1233,7 +1369,13 @@ try{
         $receipt.bootstrap_observation_live=Read-BootFailureLive
         $receipt.outcome='guest_initialization_diagnostic_observed'
     }else{
-    $firstSeal=Kvp-Seal 'bootstrap' 720
+    Initialize-PreparedGuest $bootstrapWatch $ProvisioningObservation.IsPresent
+    if($ProvisioningObservation){
+        $receipt.provisioning_observation_only=$true
+        $receipt.outcome='guest_provisioning_setup_observed'
+    }else{
+    $firstSeal=Kvp-Seal 'bootstrap' (Bootstrap-Remaining $bootstrapWatch)
+    $null=Bootstrap-Remaining $bootstrapWatch
     $direct=Open-Direct
     $initial=Read-GuestReceipt 'bootstrap' $firstSeal
     $receipt.bootstrap_witness=$initial
@@ -1325,6 +1467,7 @@ try{
     if($clip.role -ceq 'retained_preboot'){$receipt.retained_media_decoded=$true;$receipt.retained_decoded_frames=10}else{$receipt.postboot_prelogin_media_decoded=$true;$receipt.postboot_decoded_frames=10}
     }
     $receipt.outcome='installer_guest_recording_observed';$receipt.stage='complete'
+    }
     }
 }catch{
     $receipt.failure_kind=$_.Exception.GetType().Name;$receipt.failure_hresult=$_.Exception.HResult

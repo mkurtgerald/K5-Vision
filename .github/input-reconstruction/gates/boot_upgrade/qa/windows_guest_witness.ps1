@@ -1,6 +1,6 @@
 # Runs only inside the disposable evaluation guest as SYSTEM. It contains no
 # Actions credential and never infers recording from SCM configuration alone.
-param([ValidateSet('Setup', 'Observe')][string]$Mode = 'Observe')
+param([ValidateSet('Stage', 'Setup', 'Observe')][string]$Mode = 'Observe')
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -29,7 +29,7 @@ function Write-EntryDiagnostic([string]$Name,[hashtable]$Value) {
 }
 $systemSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 $guestWitnessSession=[Diagnostics.Process]::GetCurrentProcess().SessionId
-$guestWitnessAdmitted=($systemSid -ceq 'S-1-5-18' -and (($Mode -eq 'Setup' -and $guestWitnessSession -in @(0,1)) -or ($Mode -eq 'Observe' -and $guestWitnessSession -eq 0)))
+$guestWitnessAdmitted=($systemSid -ceq 'S-1-5-18' -and (($Mode -in @('Stage','Setup') -and $guestWitnessSession -in @(0,1)) -or ($Mode -eq 'Observe' -and $guestWitnessSession -eq 0)))
 if($Mode -eq 'Setup'){
     # Diagnostic context only, before admission/native compilation. Windows
     # Setup may use a different session; observer proof remains SYSTEM/session0.
@@ -38,6 +38,20 @@ if($Mode -eq 'Setup'){
 }
 if($Mode -eq 'Observe' -and [string]$config.phase -in @('bootstrap','reboot','signout')){
     Write-EntryDiagnostic ('observer-entry-'+$config.phase+'.json') @{schema_version=1;phase=[string]$config.phase;status='observer_entered';stage='observer_admission';system_account_verified=($systemSid -ceq 'S-1-5-18');observer_session=$guestWitnessSession;observer_session_admitted=$guestWitnessAdmitted}
+}
+if($Mode -eq 'Stage'){
+    if(-not $guestWitnessAdmitted){exit 2}
+    $staged=@{schema_version=1;phase='provisioning_stage';status='failed';system_account_verified=$true;observer_session=$guestWitnessSession;builtin_administrator_enabled=$false;head_sha=$config.head_sha;setup_sha256=$config.setup_sha256;harness_head=$config.harness_head;transfer_id=$transfer}
+    try{
+        if((Get-FileHash -LiteralPath $PSCommandPath -Algorithm SHA256).Hash.ToLowerInvariant() -cne $config.witness_sha256){throw 'Staged witness identity differs'}
+        & (Join-Path $env:SystemRoot 'System32\net.exe') user Administrator /active:yes 2>&1|Out-Null
+        $staged.native_account_enable_exit_code=$LASTEXITCODE
+        if($LASTEXITCODE -ne 0){throw 'Owned provisioning account enablement failed'}
+        $staged.builtin_administrator_enabled=$true;$staged.status='staged'
+    }catch{$staged.error_kind=$_.Exception.GetType().Name;$staged.hresult=$_.Exception.HResult}
+    [IO.File]::WriteAllText((Join-Path $root 'provisioning-stage.json'),($staged|ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))
+    if(-not $staged.builtin_administrator_enabled){exit 1}
+    exit 0
 }
 if (-not $guestWitnessAdmitted) { exit 2 }
 

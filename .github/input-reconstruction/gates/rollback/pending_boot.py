@@ -22,7 +22,7 @@ STAGE_ANCHOR = "    Copy-Item -LiteralPath $SetupPath -Destination (Join-Path $g
 PREPARE_ANCHOR = "    $receipt.stage='real_guest_reboot'\n"
 VERIFY_ANCHOR = "    $receipt.recording_after_reboot_before_login=$true\n"
 BASE_CONTROLLER_SHA256 = (
-    "31bfe2b1b1be7f5b7a90dbbe2825b1d442bdf15cc11857119ab9895c3e4071b9"
+    "58cc1451082ccec3c44e327ed789e0390f720eceb74a2e68a704c1c4baf6b466"
 )
 
 STAGE = r"""

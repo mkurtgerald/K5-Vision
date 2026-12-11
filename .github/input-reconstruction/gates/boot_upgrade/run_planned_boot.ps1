@@ -39,8 +39,8 @@ foreach ($file in Get-ChildItem -LiteralPath guest-native-build -File) {
     if (@($errors).Count) { throw 'Guest controller source did not parse' }
   }
 }
-if ($sourceHashes['probe_windows_guest_recording.ps1'] -ne '31bfe2b1b1be7f5b7a90dbbe2825b1d442bdf15cc11857119ab9895c3e4071b9') { throw 'Native guest controller Git blob differs' }
-if ($sourceHashes['windows_guest_witness.ps1'] -ne 'd45055119637a5fb5a2849e8ba4871b2012875e33d79d639f79355a9c9a9b419') { throw 'Native guest witness Git blob differs' }
+if ($sourceHashes['probe_windows_guest_recording.ps1'] -ne '58cc1451082ccec3c44e327ed789e0390f720eceb74a2e68a704c1c4baf6b466') { throw 'Native guest controller Git blob differs' }
+if ($sourceHashes['windows_guest_witness.ps1'] -ne 'a2f7fd0964254b16dd09c6d3b7d5e538e5ecd1dbc3cdb9c10e5f963f2f4a9ea3') { throw 'Native guest witness Git blob differs' }
 if ($sourceHashes['windows_guest_bootstrap.cs'] -ne 'b8ef1a885d876d0a66833b3350221bd66794f972843e418815628278b9163909' -or
     $sourceHashes['windows_guest_bootstrap_controls.cs'] -ne '4757e92ab04d387d9d04f0572949c1224dbfa2f25222cb5680290577ec30c837') { throw 'Guest GUI bootstrap controls source differs' }
 if ($sourceHashes['windows_guest_boot_sequence_controls.ps1'] -ne '84204b182165214c3cf46558ff812c87892b6213a0529d7641a2ea3606cb48c0') { throw 'Native boot sequence controls source differs' }

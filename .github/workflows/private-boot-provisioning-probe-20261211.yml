@@ -1,0 +1,101 @@
+name: K5 private owned Windows provisioning diagnostic
+
+on:
+  push:
+    branches: [codex/private-boot-provisioning-probe-20261211]
+    paths:
+      - .github/workflows/private-boot-provisioning-probe-20261211.yml
+      - .github/boot-provisioning-oneoff/**
+      - .github/input-reconstruction/gates/boot_upgrade/**
+      - .github/input-reconstruction/gates/rollback/pending_boot.py
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: k5-private-boot-provisioning-probe-20261211
+  cancel-in-progress: false
+
+env:
+  K5_PRIVATE_DRAFT_USER_APPROVED: 'yes'
+  GH_TOKEN: ${{ github.token }}
+  GITHUB_TOKEN: ${{ github.token }}
+
+jobs:
+  provisioning-observation:
+    if: ${{ github.repository == 'mkurtgerald/K5-Vision' && github.ref == 'refs/heads/codex/private-boot-provisioning-probe-20261211' && github.event_name == 'push' }}
+    runs-on: windows-2025
+    timeout-minutes: 33
+    env:
+      K5_PROVISIONING_WORK: ${{ runner.temp }}/k5-provisioning-${{ github.run_id }}-attempt-${{ github.run_attempt }}
+    outputs:
+      proof_id: ${{ steps.native.outputs.proof_id || steps.prepare.outputs.proof_id }}
+      proof_bytes: ${{ steps.native.outputs.proof_bytes || steps.prepare.outputs.proof_bytes }}
+      proof_sha256: ${{ steps.native.outputs.proof_sha256 || steps.prepare.outputs.proof_sha256 }}
+      producer_attempt: ${{ steps.native.outputs.producer_attempt || steps.prepare.outputs.producer_attempt }}
+    steps:
+      - name: Checkout exact diagnostic and reviewed lifecycle source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            /.gitattributes
+            /.github/boot-provisioning-oneoff/
+            /.github/private-transfer/private_transfer.py
+            /.github/private-beta-proposal/
+            /.github/input-reconstruction/gates/
+          sparse-checkout-cone-mode: false
+      - name: Use exact preparation interpreter
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
+        with:
+          python-version: '3.12.10'
+      - name: Admit existing R4 frozen inputs without rebuilding the installer
+        id: prepare
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          & python .github/boot-provisioning-oneoff/run_provisioning_probe.py --mode prepare --work $env:K5_PROVISIONING_WORK
+          if ($LASTEXITCODE -ne 0) {throw 'Retained provisioning input preparation failed; private diagnostic retained when possible'}
+      - name: Run reviewed setup-only observation and retain one private proof
+        id: native
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $python=Join-Path $env:K5_PROVISIONING_WORK 'seed-python/python.exe'
+          & $python -I -B .github/boot-provisioning-oneoff/run_provisioning_probe.py --mode run --work $env:K5_PROVISIONING_WORK
+          if ($LASTEXITCODE -ne 0) {throw 'Owned setup observation did not pass; finite private diagnostic retained when possible'}
+
+  index-existing-provisioning-proof:
+    if: ${{ always() && !cancelled() && github.repository == 'mkurtgerald/K5-Vision' && github.ref == 'refs/heads/codex/private-boot-provisioning-probe-20261211' && github.event_name == 'push' && needs.provisioning-observation.outputs.proof_id != '' }}
+    needs: provisioning-observation
+    runs-on: windows-2025
+    timeout-minutes: 5
+    env:
+      K5_PROBE_ASSET_ID: ${{ needs.provisioning-observation.outputs.proof_id }}
+      K5_PROBE_ASSET_BYTES: ${{ needs.provisioning-observation.outputs.proof_bytes }}
+      K5_PROBE_ASSET_SHA256: ${{ needs.provisioning-observation.outputs.proof_sha256 }}
+      K5_PROBE_PRODUCER_ATTEMPT: ${{ needs.provisioning-observation.outputs.producer_attempt }}
+    steps:
+      - name: Checkout exact metadata-only transfer driver
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            /.gitattributes
+            /.github/boot-provisioning-oneoff/
+            /.github/private-transfer/private_transfer.py
+            /.github/private-beta-proposal/
+          sparse-checkout-cone-mode: false
+      - name: Use exact transfer interpreter
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
+        with:
+          python-version: '3.12.10'
+      - name: Refresh only the separate private provisioning proof index
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          & python .github/boot-provisioning-oneoff/run_provisioning_probe.py --mode index --producer-attempt $env:K5_PROBE_PRODUCER_ATTEMPT --asset-id $env:K5_PROBE_ASSET_ID --asset-bytes $env:K5_PROBE_ASSET_BYTES --asset-sha256 $env:K5_PROBE_ASSET_SHA256
+          if ($LASTEXITCODE -ne 0) {throw 'Exact private provisioning transfer index refused'}
