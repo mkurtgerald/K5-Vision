@@ -1020,6 +1020,11 @@ def test_native_windows_motion_recording_and_zones(record_testsuite_property):
         receipt.update(dict.fromkeys(_TRUE_FLAGS, True))
     except BaseException as error:
         failed = True
+        diagnostic["failure_detail"] = desktop._failure_detail(error)
+        try:
+            diagnostic["failure_frames"] = desktop._native_failure_frames(error)
+        except BaseException:
+            diagnostic["failure_frame_probe_failed"] = True
         if "client" in locals():
             diagnostic["client_last_http_status"] = client.last_http_status
             diagnostic["client_transport_failure"] = client.transport_failure
@@ -1133,6 +1138,9 @@ def test_native_windows_motion_recording_and_zones(record_testsuite_property):
                 in {
                     "stage",
                     "failure_kind",
+                    "failure_detail",
+                    "failure_frames",
+                    "failure_frame_probe_failed",
                     "failure_function",
                     "failure_line",
                     "failure_origin_function",

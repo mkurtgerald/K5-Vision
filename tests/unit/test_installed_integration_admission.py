@@ -168,7 +168,9 @@ def test_pytest_invocation_includes_both_hash_verified_suites(tmp_path, monkeypa
     assert observed[:2] == [str(tmp_path / name) for name in module._TEST_HASHES]
 
 
-def test_installed_regression_observer_runs_during_the_existing_owned_process_bound(monkeypatch):
+def test_installed_regression_observer_runs_during_the_existing_owned_process_bound(
+    monkeypatch,
+):
     module = _module()
     polls = iter([None, None, 0, 0])
     worker = SimpleNamespace(poll=lambda: next(polls))
@@ -199,3 +201,96 @@ def test_process_observation_does_not_extend_the_original_120_second_bound(monke
     with pytest.raises(RuntimeError, match="qualification refused"):
         module._await_owned_regressions(worker, observed.append)
     assert observed == [worker]
+
+
+def test_finite_worker_witness_retains_phase_module_and_counts_without_private_text(
+    tmp_path,
+):
+    module = _module()
+    diagnostics = tmp_path / "diagnostics"
+    diagnostics.mkdir()
+    config = {"diagnostics": str(diagnostics)}
+    results = module._Results(config)
+    results.collected = _nodes()
+    results.calls = list(results.collected[:4])
+    results.bad = True
+    try:
+        raise ModuleNotFoundError("private-path synthetic-token", name="httpx._client")
+    except ModuleNotFoundError as error:
+        module._note(config, "pytest", results=results, error=error)
+    observed = module._failure_witness(diagnostics, SimpleNamespace(poll=lambda: 1))
+    assert observed["worker_exit_code"] == 1
+    witness = observed["workers"][0]
+    assert witness["phase"] == "pytest" and witness["exception_class"] == "ModuleNotFoundError"
+    assert witness["module"] == "httpx._client" and witness["module_family"] == "httpx"
+    assert witness["collected"] == 25 and witness["passed"] == 4 and witness["bad"] is True
+    assert "private-path" not in json.dumps(observed) and "synthetic-token" not in json.dumps(
+        observed
+    )
+
+
+def test_worker_reports_only_hash_bound_suite_node_and_fixed_status(tmp_path):
+    module = _module()
+    diagnostics = tmp_path / "diagnostics"
+    diagnostics.mkdir()
+    result = module._Results({"diagnostics": str(diagnostics)})
+    node = (
+        "test_operator_pull_revocation_processes.py::"
+        "test_partial_batch_failure_rolls_back_attempts_and_leases"
+    )
+    result.pytest_runtest_logreport(
+        SimpleNamespace(
+            failed=True,
+            skipped=False,
+            passed=False,
+            when="call",
+            nodeid=node,
+            longrepr=SimpleNamespace(
+                reprcrash=SimpleNamespace(message="AssertionError: private-token")
+            ),
+        )
+    )
+    witness = module._failure_witness(diagnostics, SimpleNamespace(poll=lambda: 1))["workers"][0]
+    assert witness["failed_reports"] == [
+        {
+            "node": node,
+            "when": "call",
+            "outcome": "failed",
+            "exception_class": "AssertionError",
+        }
+    ]
+    assert "private-token" not in json.dumps(witness)
+
+
+@pytest.mark.parametrize(
+    "change", [{"message": "private"}, {"module": "C:\\private"}, {"phase": "unknown"}]
+)
+def test_parent_rejects_unbounded_or_unapproved_child_data(tmp_path, change):
+    module = _module()
+    value = {"schema_version": 1, "phase": "bootstrap"} | change
+    (tmp_path / "worker-1.json").write_text(json.dumps(value))
+    with pytest.raises(RuntimeError, match="qualification refused"):
+        module._failure_witness(tmp_path, SimpleNamespace(poll=lambda: 1))
+
+
+def test_parent_witness_refuses_oversized_and_aliased_files(tmp_path):
+    module = _module()
+    witness = tmp_path / "worker-1.json"
+    witness.write_bytes(b"x" * (module._MAX_WITNESS + 1))
+    with pytest.raises(RuntimeError, match="qualification refused"):
+        module._failure_witness(tmp_path, SimpleNamespace(poll=lambda: 1))
+    witness.unlink()
+    original = tmp_path / "private.json"
+    original.write_text('{"schema_version":1,"phase":"bootstrap"}')
+    witness.symlink_to(original)
+    with pytest.raises(RuntimeError, match="qualification refused"):
+        module._failure_witness(tmp_path, SimpleNamespace(poll=lambda: 1))
+
+
+def test_unknown_and_private_node_ids_are_not_retained():
+    module = _module()
+    assert module._safe_node("C:/private/password.py::test_case") is None
+    assert (
+        module._safe_node("test_operator_pull_revocation_processes.py::test_case[secret token]")
+        is None
+    )
