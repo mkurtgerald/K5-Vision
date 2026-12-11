@@ -2028,10 +2028,18 @@ def _idle_sleep_projection(data):
     result = {}
     states = {
         "idle_sleep_request": {
-            "unknown", "not_requested", "requested", "unavailable", "released",
+            "unknown",
+            "not_requested",
+            "requested",
+            "unavailable",
+            "released",
         },
         "idle_sleep_resume_notifications": {
-            "unknown", "requested", "unavailable", "stopping", "released",
+            "unknown",
+            "requested",
+            "unavailable",
+            "stopping",
+            "released",
         },
     }
     for key, allowed in states.items():
