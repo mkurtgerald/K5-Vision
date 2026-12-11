@@ -1,6 +1,7 @@
 """Portable refusal tests for the installed-only Windows regression controller."""
 
 import hashlib
+import importlib.machinery
 import importlib.util
 import json
 from pathlib import Path
@@ -107,6 +108,100 @@ def test_fixture_failure_skip_or_teardown_failure_cannot_pass(when, failed, skip
 def test_current_source_checkout_is_not_an_installed_import(tmp_path):
     with pytest.raises(RuntimeError, match="qualification refused"):
         _module()._imports(tmp_path)
+
+
+def _namespace(root):
+    path = root / "media"
+    path.mkdir(parents=True)
+    spec = importlib.machinery.ModuleSpec("k5vision.media", loader=None, is_package=True)
+    spec.submodule_search_locations.append(str(path))
+    return importlib.util.module_from_spec(spec)
+
+
+def test_real_namespace_package_is_admitted_only_beneath_its_installed_root(tmp_path):
+    module = _module()
+    root = tmp_path / "k5vision"
+    namespace = _namespace(root)
+    assert namespace.__file__ is None
+    assert isinstance(namespace.__loader__, importlib.machinery.NamespaceLoader)
+    module._module_origin("k5vision.media", namespace, root)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "empty",
+        "outside",
+        "missing",
+        "wrong_directory",
+        "relative",
+        "symlink",
+        "loader",
+        "spec_name",
+        "origin",
+        "has_location",
+        "package",
+        "search_identity",
+        "fileless_module",
+        "root_namespace",
+    ],
+)
+def test_namespace_admission_refuses_foreign_missing_or_unproven_origins(tmp_path, change):
+    module = _module()
+    root = tmp_path / "k5vision"
+    namespace = _namespace(root)
+    name = "k5vision.media"
+    paths = namespace.__path__
+    if change == "empty":
+        paths.clear()
+    elif change == "outside":
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        paths.append(str(outside))
+    elif change == "missing":
+        (root / "media").rmdir()
+    elif change == "wrong_directory":
+        other = root / "other"
+        other.mkdir()
+        paths[:] = [str(other)]
+    elif change == "relative":
+        paths[:] = ["media"]
+    elif change == "symlink":
+        (root / "media").rmdir()
+        other = root / "other"
+        other.mkdir()
+        (root / "media").symlink_to(other, target_is_directory=True)
+    elif change == "loader":
+        namespace.__spec__.loader = object()
+    elif change == "spec_name":
+        namespace.__spec__.name = "k5vision.other"
+    elif change == "origin":
+        namespace.__spec__.origin = "unproven"
+    elif change == "has_location":
+        namespace.__spec__.has_location = True
+    elif change == "package":
+        namespace.__package__ = "k5vision.other"
+    elif change == "search_identity":
+        namespace.__path__ = list(paths)
+    elif change == "fileless_module":
+        namespace = SimpleNamespace(__file__=None)
+    else:
+        name = "k5vision"
+    with pytest.raises((RuntimeError, FileNotFoundError)):
+        module._module_origin(name, namespace, root)
+
+
+def test_namespace_exception_preserves_file_module_origin_checks(tmp_path):
+    module = _module()
+    root = tmp_path / "k5vision"
+    root.mkdir()
+    inside = root / "present.py"
+    inside.write_text("VALUE = 1\n")
+    module._module_origin("k5vision.present", SimpleNamespace(__file__=str(inside)), root)
+    outside = tmp_path / "foreign.py"
+    outside.write_text("VALUE = 2\n")
+    with pytest.raises(RuntimeError):
+        module._module_origin("k5vision.present", SimpleNamespace(__file__=str(outside)), root)
 
 
 def test_controller_selects_and_hash_binds_both_suites(tmp_path):

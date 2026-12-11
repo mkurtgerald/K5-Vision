@@ -21,6 +21,7 @@ TEST = "test_native_windows_failed_upgrade_and_interrupted_setup_recovery"
 PROPERTY = "update_rollback_windows_receipt"
 HASH = re.compile(r"[0-9a-f]{64}\Z")
 SERVICE_SOURCE = "runtime/Lib/site-packages/k5vision/service_setup.py"
+SERVICE_BYTECODE = "runtime/Lib/site-packages/k5vision/__pycache__/service_setup.cpython-312.pyc"
 TRUE = {
     "actual_gui_installer",
     "generated_media_only",
@@ -107,6 +108,38 @@ def integer(value, low, high):
     return value
 
 
+def fixture_changed_members(value):
+    members = [SERVICE_SOURCE, "K5Vision.exe", "payload-manifest.json"]
+    if "service_bytecode" in value:
+        bytecode = value["service_bytecode"]
+        require(
+            type(bytecode) is dict
+            and set(bytecode)
+            == {
+                "compiler",
+                "cache_tag",
+                "invalidation",
+                "optimization",
+                "path",
+                "source_filename",
+                "sha256_before",
+                "sha256_after",
+            }
+        )
+        require(
+            bytecode["compiler"] == "CPython 3.12.10"
+            and bytecode["cache_tag"] == "cpython-312"
+            and bytecode["invalidation"] == "checked-hash"
+            and type(bytecode["optimization"]) is int
+            and bytecode["optimization"] == 0
+            and bytecode["path"] == SERVICE_BYTECODE
+            and bytecode["source_filename"] == "k5vision/service_setup.py"
+        )
+        require(hash_value(bytecode["sha256_before"]) != hash_value(bytecode["sha256_after"]))
+        members.append(SERVICE_BYTECODE)
+    return sorted(members)
+
+
 def fixture_metadata(value, *, expected_head, installer_sha256, manifest_sha256):
     require(type(value) is dict)
     require(value.get("schema_version") == 1 and type(value["schema_version"]) is int)
@@ -124,10 +157,7 @@ def fixture_metadata(value, *, expected_head, installer_sha256, manifest_sha256)
         value.get("fixture_transformation")
         == "insert_runtimeerror_after_service_setup_main_docstring"
     )
-    require(
-        value.get("changed_payload_members")
-        == sorted([SERVICE_SOURCE, "K5Vision.exe", "payload-manifest.json"])
-    )
+    require(value.get("changed_payload_members") == fixture_changed_members(value))
     require(value.get("source_sha256_before") == digest(ROOT / "src/k5vision/service_setup.py"))
     require(hash_value(value.get("source_sha256_after")) != value["source_sha256_before"])
     integer(value.get("fixture_setup_bytes"), 100_000_001, 350 * 1024**2)

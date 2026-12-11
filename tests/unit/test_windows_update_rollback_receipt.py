@@ -496,3 +496,82 @@ def test_native_observer_requires_checksummed_replacing_phase_before_fault(
         assert native_helpers._journal(tmp_path, package) is None
     else:
         assert native_helpers._journal(tmp_path, package) == payload
+
+
+def service_bytecode(helper):
+    return {
+        "compiler": "CPython 3.12.10",
+        "cache_tag": "cpython-312",
+        "invalidation": "checked-hash",
+        "optimization": 0,
+        "path": helper.SERVICE_BYTECODE,
+        "source_filename": "k5vision/service_setup.py",
+        "sha256_before": "3" * 64,
+        "sha256_after": "4" * 64,
+    }
+
+
+def with_service_bytecode(package, helper):
+    package["service_bytecode"] = service_bytecode(helper)
+    package["changed_payload_members"] = sorted(
+        package["changed_payload_members"] + [helper.SERVICE_BYTECODE]
+    )
+    return package
+
+
+def test_exact_checked_hash_cache_metadata_keeps_complete_recovery_admission(tmp_path, verifier):
+    package, path, value = artifacts(tmp_path, verifier)
+    with_service_bytecode(package, verifier)
+    path.write_text(json.dumps(package, sort_keys=True) + "\n")
+    value["fixture_metadata_sha256"] = verifier.digest(path)
+    assert validate(verifier, package, path, value) == value
+
+
+BYTECODE_INVALID = [
+    ("compiler", "CPython 3.12.14"),
+    ("cache_tag", "cpython-313"),
+    ("invalidation", "timestamp"),
+    ("invalidation", "unchecked-hash"),
+    ("optimization", 1),
+    ("optimization", False),
+    ("optimization", 0.0),
+    ("path", "runtime/Lib/site-packages/k5vision/__pycache__/service_setup.cpython-312.opt-1.pyc"),
+    ("path", "runtime/Lib/site-packages/k5vision/__pycache__/SERVICE_SETUP.cpython-312.pyc"),
+    ("source_filename", "C:/private/service_setup.py"),
+    ("sha256_before", "invalid"),
+    ("sha256_after", "invalid"),
+    ("sha256_after", "3" * 64),
+]
+
+
+@pytest.mark.parametrize(("key", "value"), BYTECODE_INVALID)
+def test_fault_bytecode_metadata_rejects_other_compilers_paths_modes_or_hashes(
+    verifier, key, value
+):
+    package = with_service_bytecode(metadata(verifier), verifier)
+    package["service_bytecode"][key] = value
+    with pytest.raises(ValueError):
+        verifier.fixture_metadata(
+            package, expected_head=HEAD, installer_sha256=SETUP, manifest_sha256=MANIFEST
+        )
+
+
+@pytest.mark.parametrize("change", ["missing", "extra", "null", "undeclared", "unlisted", "alias"])
+def test_fault_bytecode_requires_exact_metadata_and_changed_member_set(verifier, change):
+    package = with_service_bytecode(metadata(verifier), verifier)
+    if change == "missing":
+        del package["service_bytecode"]["sha256_before"]
+    elif change == "extra":
+        package["service_bytecode"]["extra"] = True
+    elif change == "null":
+        package["service_bytecode"] = None
+    elif change == "undeclared":
+        del package["service_bytecode"]
+    elif change == "unlisted":
+        package["changed_payload_members"].remove(verifier.SERVICE_BYTECODE)
+    else:
+        package["changed_payload_members"].append(verifier.SERVICE_BYTECODE + ".bak")
+    with pytest.raises(ValueError):
+        verifier.fixture_metadata(
+            package, expected_head=HEAD, installer_sha256=SETUP, manifest_sha256=MANIFEST
+        )

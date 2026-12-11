@@ -378,6 +378,7 @@ namespace K5VisionDesktop
 
         private static Dictionary<string, object> UpgradeRegistrySnapshot()
         {
+            refusalPhase = RefusalPhase.UpgradeRegistrySnapshot;
             using (RegistryKey machine = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
             using (RegistryKey key = machine.OpenSubKey(UninstallKey, false))
             {
@@ -451,6 +452,7 @@ namespace K5VisionDesktop
         }
         private static Dictionary<string, object> UpgradeServiceSnapshot()
         {
+            refusalPhase = RefusalPhase.UpgradeServiceSnapshot;
             IntPtr manager = IntPtr.Zero, service = IntPtr.Zero, buffer = IntPtr.Zero;
             try
             {
@@ -679,7 +681,10 @@ namespace K5VisionDesktop
 
         private static void UpgradeBegin()
         {
-            AdmitUpgradeRoot(true); Require(!File.Exists(UpgradeJournal) && !Directory.Exists(UpgradePrevious) && !Directory.Exists(UpgradeFailed) && !Directory.Exists(UpgradeSite));
+            refusalPhase = RefusalPhase.UpgradeRoot;
+            AdmitUpgradeRoot(true);
+            refusalPhase = RefusalPhase.UpgradeExistingState;
+            Require(!File.Exists(UpgradeJournal) && !Directory.Exists(UpgradePrevious) && !Directory.Exists(UpgradeFailed) && !Directory.Exists(UpgradeSite));
             UpgradeWaitPreviousActor();
             if (Directory.Exists(DataRoot)) UpgradeAdmitStableMigration();
             bool prior = Directory.Exists(InstallRoot) && Directory.GetFileSystemEntries(InstallRoot).Length != 0;
@@ -690,7 +695,9 @@ namespace K5VisionDesktop
                 { "previous_committed", File.Exists(UpgradeCommitted) ? UpgradeRead(UpgradeCommitted) : null },
                 { "setup_sid", WindowsIdentity.GetCurrent().User.Value } };
             if (!prior) Require(!(bool)((Dictionary<string, object>)journal["service"])["present"]);
+            refusalPhase = RefusalPhase.UpgradeParent;
             UpgradeCaptureParent(journal);
+            refusalPhase = RefusalPhase.UpgradeJournal;
             string self = Process.GetCurrentProcess().MainModule.FileName;
             if (File.Exists(UpgradeGuard)) { Custody.AdmitCode(UpgradeGuard, UpgradeRoot); File.Delete(UpgradeGuard); }
             using (FileStream input = new FileStream(self, FileMode.Open, FileAccess.Read, FileShare.Read))
@@ -703,28 +710,38 @@ namespace K5VisionDesktop
             IntPtr recoveryActor = IntPtr.Zero;
             try
             {
-                UpgradeRecoveryTask.Register(UpgradeGuard); UpgradeRecoveryTask.Launch(UpgradeGuard);
+                refusalPhase = RefusalPhase.UpgradeRecoveryRegister;
+                UpgradeRecoveryTask.Register(UpgradeGuard);
+                refusalPhase = RefusalPhase.UpgradeRecoveryLaunch;
+                UpgradeRecoveryTask.Launch(UpgradeGuard);
+                refusalPhase = RefusalPhase.UpgradeRecoveryActor;
                 recoveryActor = UpgradeAwaitRecoveryActor(journal);
                 // This durable boundary distinguishes an untouched intent from
                 // a crash during the first SCM mutation, including stop failure.
+                refusalPhase = RefusalPhase.UpgradeStop;
                 journal["phase"] = "stopping"; UpgradeWrite(UpgradeJournal, journal);
                 Require(WaitForSingleObject(recoveryActor, 0) == 0x102u);
                 UpgradeDisableService();
                 Require(WaitForSingleObject(recoveryActor, 0) == 0x102u);
                 journal["phase"] = "stopped"; UpgradeWrite(UpgradeJournal, journal);
             }
-            catch
+            catch (Exception error)
             {
+                // Capture the original finite stage/detail before cleanup can
+                // change the active phase or replace it with its own failure.
+                Refused refusal = error as Refused ?? new Refused(error);
                 if ((string)journal["phase"] == "intent")
                 {
                     // No service, site or application mutation was attempted.
                     // A late actor sees a durable completed state or no journal.
+                    refusalPhase = RefusalPhase.UpgradeAbortCleanup;
                     journal["phase"] = "restored"; UpgradeWrite(UpgradeJournal, journal);
                     UpgradeCleanup(journal);
                 }
-                throw;
+                throw refusal;
             }
             finally { if (recoveryActor != IntPtr.Zero) CloseHandle(recoveryActor); }
+            refusalPhase = RefusalPhase.UpgradeSiteSnapshot;
             if ((bool)journal["site_present"])
             {
                 List<Dictionary<string, object>> rows = UpgradeInventory(DataRoot, true);
@@ -745,9 +762,11 @@ namespace K5VisionDesktop
             journal["phase"] = "site-saved"; UpgradeWrite(UpgradeJournal, journal);
             // Durable intent precedes the rename. A recovery after a crash on
             // either side can distinguish the actual ordinary directory ID.
+            refusalPhase = RefusalPhase.UpgradeReplacement;
             journal["phase"] = "replacing"; UpgradeWrite(UpgradeJournal, journal);
             if (prior) { Directory.Move(InstallRoot, UpgradePrevious); UpgradeVerify(UpgradePrevious, identity["inventory"], false, true); }
             else if (Directory.Exists(InstallRoot)) { Custody.AdmitCode(InstallRoot, InstallRoot); Directory.Delete(InstallRoot, false); }
+            refusalPhase = RefusalPhase.UpgradeInstallRoot;
             PrepareCode(InstallRoot);
         }
 
@@ -906,6 +925,7 @@ namespace K5VisionDesktop
         }
         private static int UpgradeExecute(string operation, string root)
         {
+            refusalPhase = RefusalPhase.Preflight;
             Require(new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator));
             Require(String.Equals(Custody.OrdinaryAbsolute(root), Custody.OrdinaryAbsolute(InstallRoot), StringComparison.OrdinalIgnoreCase));
             if (operation == "upgrade-repair")

@@ -5,7 +5,10 @@ from __future__ import annotations
 import ast
 import importlib.util
 import json
+import marshal
+import py_compile
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -39,6 +42,43 @@ def canonical(tmp_path, helper):
         payload, "a" * 40, build / "PayloadIdentity.generated.cs"
     )
     return build
+
+
+@pytest.fixture
+def pinned_compiler_contract(helper, monkeypatch):
+    # Exercise the format algorithm on the portable interpreter. Actual Windows
+    # CPython 3.12.10 compilation remains a separate native qualification.
+    monkeypatch.setattr(
+        helper,
+        "sys",
+        SimpleNamespace(
+            implementation=SimpleNamespace(name="cpython", cache_tag="cpython-312"),
+            version_info=(3, 12, 10),
+            pycache_prefix=None,
+            platform="win32",
+        ),
+    )
+
+
+def seal_service_cache(helper, canonical, *, optimize=0, mode=None, filename=None, source=None):
+    payload = canonical / "payload"
+    original = payload / helper.SERVICE_SOURCE
+    target = payload / helper.SERVICE_BYTECODE
+    target.parent.mkdir(exist_ok=True)
+    if source is not None:
+        original.write_bytes(source)
+    py_compile.compile(
+        str(original),
+        cfile=str(target),
+        dfile=helper.SERVICE_FILENAME if filename is None else filename,
+        doraise=True,
+        optimize=optimize,
+        invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH if mode is None else mode,
+    )
+    helper.load_helper("build_desktop_payload").write_manifest(
+        payload, "a" * 40, canonical / "PayloadIdentity.generated.cs"
+    )
+    return target
 
 
 def test_injects_exactly_one_failure_after_docstring_and_preserves_other_semantics(helper):
@@ -146,9 +186,12 @@ def test_refuses_untrusted_or_changed_canonical_payload(helper, canonical, chang
         helper.verify_payload(payload, head_sha="a" * 40, launcher_sha256=launcher_hash)
 
 
+@pytest.mark.parametrize("with_bytecode", [False, True])
 def test_builds_only_separate_fault_artifacts_and_retains_canonical_payload(
-    helper, canonical, tmp_path, monkeypatch
+    helper, canonical, tmp_path, monkeypatch, pinned_compiler_contract, with_bytecode
 ):
+    if with_bytecode:
+        seal_service_cache(helper, canonical)
     builder = helper.load_helper("build_desktop_payload")
     compiler = helper.load_helper("compile_desktop_launcher")
     source_root = tmp_path / "fixture native source"
@@ -222,6 +265,32 @@ def test_builds_only_separate_fault_artifacts_and_retains_canonical_payload(
     }
     assert metadata["fixture_launcher_sha256"] != metadata["canonical_launcher_sha256"]
     assert metadata["source_sha256_before"] != metadata["source_sha256_after"]
+    expected_changes = [helper.SERVICE_SOURCE, "K5Vision.exe", "payload-manifest.json"]
+    if with_bytecode:
+        expected_changes.append(helper.SERVICE_BYTECODE)
+        assert metadata["service_bytecode"] == {
+            "compiler": "CPython 3.12.10",
+            "cache_tag": "cpython-312",
+            "invalidation": "checked-hash",
+            "optimization": 0,
+            "path": helper.SERVICE_BYTECODE,
+            "source_filename": helper.SERVICE_FILENAME,
+            "sha256_before": original[helper.SERVICE_BYTECODE]["sha256"],
+            "sha256_after": helper.digest(output / "payload" / helper.SERVICE_BYTECODE),
+        }
+        raw = (output / "payload" / helper.SERVICE_BYTECODE).read_bytes()
+        assert raw[8:16] == importlib.util.source_hash(
+            (output / "payload" / helper.SERVICE_SOURCE).read_bytes()
+        )
+        code = marshal.loads(raw[16:])
+        assert code.co_filename == helper.SERVICE_FILENAME
+        namespace = {}
+        exec(code, namespace)
+        with pytest.raises(RuntimeError, match="qualification-only rollback startup failure"):
+            namespace["main"]([])
+    else:
+        assert "service_bytecode" not in metadata
+    assert metadata["changed_payload_members"] == sorted(expected_changes)
     assert json.loads((output / "rollback-fault-package.json").read_text()) == metadata
     assert len(commands) == 2
     with pytest.raises(ValueError, match="must be new"):
@@ -251,3 +320,112 @@ def test_native_compiler_receives_no_action_credentials(helper, monkeypatch):
     assert not helper.SECRET_ENVIRONMENT & {key.upper() for key in observed["env"]}
     assert observed["env"]["SYSTEMROOT"] == "retained-system-root"
     assert observed["timeout"] == 180
+
+
+def test_admits_only_reproducible_opt_zero_checked_hash_cache(
+    helper, canonical, pinned_compiler_contract
+):
+    target = seal_service_cache(helper, canonical)
+    original = target.read_bytes()
+    payload = canonical / "payload"
+    before = helper.verify_payload(
+        payload, head_sha="a" * 40, launcher_sha256=helper.digest(payload / "K5Vision.exe")
+    )
+    assert helper.SERVICE_BYTECODE in before
+    assert (
+        helper.compile_service_bytecode((payload / helper.SERVICE_SOURCE).read_bytes()) == original
+    )
+    assert target.read_bytes() == original
+
+
+@pytest.mark.parametrize(
+    "mode",
+    [py_compile.PycInvalidationMode.TIMESTAMP, py_compile.PycInvalidationMode.UNCHECKED_HASH],
+)
+def test_refuses_unchecked_or_timestamp_service_cache(
+    helper, canonical, pinned_compiler_contract, mode
+):
+    seal_service_cache(helper, canonical, mode=mode)
+    payload = canonical / "payload"
+    with pytest.raises(ValueError, match="does not reproduce"):
+        helper.verify_payload(
+            payload, head_sha="a" * 40, launcher_sha256=helper.digest(payload / "K5Vision.exe")
+        )
+
+
+@pytest.mark.parametrize("change", ["optimization", "filename", "stale_source", "code_body"])
+def test_refuses_wrong_cache_code_even_when_its_manifest_is_resealed(
+    helper, canonical, pinned_compiler_contract, change
+):
+    payload = canonical / "payload"
+    original = (payload / helper.SERVICE_SOURCE).read_bytes()
+    if change == "optimization":
+        # A docstring gives -OO observably different semantics.
+        target = seal_service_cache(helper, canonical, optimize=2)
+    elif change == "filename":
+        target = seal_service_cache(helper, canonical, filename="foreign/source.py")
+    else:
+        target = seal_service_cache(helper, canonical)
+        if change == "stale_source":
+            (payload / helper.SERVICE_SOURCE).write_bytes(original + b"\n# changed source\n")
+        else:
+            raw = target.read_bytes()
+            other = compile(
+                "raise RuntimeError('unrelated code')",
+                helper.SERVICE_FILENAME,
+                "exec",
+                dont_inherit=True,
+                optimize=0,
+            )
+            # Even a genuine checked-hash header cannot bless unrelated code.
+            target.write_bytes(raw[:16] + marshal.dumps(other))
+    helper.load_helper("build_desktop_payload").write_manifest(
+        payload, "a" * 40, canonical / "PayloadIdentity.generated.cs"
+    )
+    with pytest.raises(ValueError, match="does not reproduce"):
+        helper.verify_payload(
+            payload, head_sha="a" * 40, launcher_sha256=helper.digest(payload / "K5Vision.exe")
+        )
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "__pycache__/service_setup.cpython-312.opt-1.pyc",
+        "__pycache__/service_setup.cpython-311.pyc",
+        "__pycache__/SERVICE_SETUP.cpython-312.pyc",
+        "service_setup.pyc",
+        "service_setup.pyo",
+    ],
+)
+def test_refuses_alternate_service_cache_import_paths(
+    helper, canonical, pinned_compiler_contract, name
+):
+    target = seal_service_cache(helper, canonical)
+    alternate = target.parents[1] / name
+    alternate.parent.mkdir(exist_ok=True)
+    target.replace(alternate)
+    payload = canonical / "payload"
+    helper.load_helper("build_desktop_payload").write_manifest(
+        payload, "a" * 40, canonical / "PayloadIdentity.generated.cs"
+    )
+    with pytest.raises(ValueError, match="path or optimization"):
+        helper.verify_payload(
+            payload, head_sha="a" * 40, launcher_sha256=helper.digest(payload / "K5Vision.exe")
+        )
+
+
+@pytest.mark.parametrize("change", ["patch", "implementation", "cache_tag", "prefix"])
+def test_bytecode_generation_refuses_an_unpinned_interpreter(
+    helper, pinned_compiler_contract, change
+):
+    if change == "patch":
+        helper.sys.version_info = (3, 12, 14)
+    elif change == "implementation":
+        helper.sys.implementation.name = "other"
+    elif change == "cache_tag":
+        helper.sys.implementation.cache_tag = "cpython-313"
+    else:
+        helper.sys.pycache_prefix = "/some/cache"
+    with pytest.raises(ValueError, match="exact CPython 3.12.10"):
+        helper.compile_service_bytecode(b"def main():\n    return 0\n")

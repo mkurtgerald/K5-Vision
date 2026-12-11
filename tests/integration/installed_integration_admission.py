@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import hashlib
 import importlib
+import importlib.machinery
 import importlib.util
 import json
 import os
 import re
 import shutil
+import stat
 import sys
 import time
 from pathlib import Path
@@ -247,6 +249,43 @@ def _manifest(installed, expected_manifest, expected_head):
     _require(_sha(source) == _SOURCE_SHA)
 
 
+def _module_origin(name, module, root):
+    path = getattr(module, "__file__", None)
+    if path is not None:
+        _require(Path(path).resolve(strict=True).is_relative_to(root))
+        return
+    # Real namespace packages (including k5vision.media) have no source file.
+    # Every search location must still identify its ordinary installed directory.
+    spec = getattr(module, "__spec__", None)
+    locations = getattr(module, "__path__", None)
+    _require(
+        re.fullmatch(r"k5vision(?:\.[A-Za-z_]\w*)+", name) is not None
+        and isinstance(spec, importlib.machinery.ModuleSpec)
+        and spec.name == name
+        and spec.origin is None
+        and not spec.has_location
+        and isinstance(spec.loader, importlib.machinery.NamespaceLoader)
+        and getattr(module, "__loader__", None) is spec.loader
+        and getattr(module, "__package__", None) == name
+        and locations is spec.submodule_search_locations
+        and locations is not None
+    )
+    paths = list(locations)
+    _require(0 < len(paths) <= 64)
+    expected = root.joinpath(*name.split(".")[1:])
+    for value in paths:
+        _require(type(value) is str and Path(value).is_absolute())
+        location = Path(value)
+        info = location.lstat()
+        _require(
+            stat.S_ISDIR(info.st_mode)
+            and not stat.S_ISLNK(info.st_mode)
+            and not getattr(info, "st_file_attributes", 0) & 0x400
+            and location.resolve(strict=True).is_relative_to(root)
+            and location.resolve(strict=True) == expected
+        )
+
+
 def _imports(installed):
     root = installed / "runtime/Lib/site-packages/k5vision"
     for name in (
@@ -257,8 +296,7 @@ def _imports(installed):
         importlib.import_module(name)
     for name, module in tuple(sys.modules.items()):
         if name == "k5vision" or name.startswith("k5vision."):
-            path = getattr(module, "__file__", None)
-            _require(path is not None and Path(path).resolve(strict=True).is_relative_to(root))
+            _module_origin(name, module, root)
     _require(_sha(root / "operator_integrations.py") == _SOURCE_SHA)
 
 

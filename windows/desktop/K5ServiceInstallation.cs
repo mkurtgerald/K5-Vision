@@ -29,7 +29,12 @@ namespace K5VisionDesktop
             Preflight = 10, Manifest = 11, OpenHandle = 12, FileIdentity = 13,
             Inventory = 14, Hash = 15, Acl = 16, ScmOpen = 20,
             ScmConfiguration = 21, ScmCreate = 22, ScmStop = 23, Data = 24,
-            Recovery = 25, ScmStart = 26, Readiness = 27, Logging = 28
+            Recovery = 25, ScmStart = 26, Readiness = 27, Logging = 28,
+            UpgradeRoot = 30, UpgradeExistingState = 31, UpgradeServiceSnapshot = 32,
+            UpgradeRegistrySnapshot = 33, UpgradeParent = 34, UpgradeJournal = 35,
+            UpgradeRecoveryRegister = 36, UpgradeRecoveryLaunch = 37, UpgradeRecoveryActor = 38,
+            UpgradeStop = 39, UpgradeSiteSnapshot = 40, UpgradeReplacement = 41,
+            UpgradeInstallRoot = 42, CodePreparation = 43, UpgradeLease = 44, UpgradeAbortCleanup = 45
         }
         private static RefusalPhase refusalPhase = RefusalPhase.Preflight;
         private static int FailureCode(int nativeError)
@@ -40,10 +45,24 @@ namespace K5VisionDesktop
         {
             internal readonly int Code;
             internal Refused(int nativeError) { Code = FailureCode(nativeError); }
+            internal Refused(Exception error) { Code = ExceptionFailureCode(error); }
         }
         private static int NativeHResult(int value)
         {
             return ((uint)value & 0xFFFF0000u) == 0x80070000u ? value & 65535 : 0;
+        }
+
+        private static int ExceptionFailureCode(Exception error)
+        {
+            Refused refused = error as Refused;
+            if (refused != null) return refused.Code;
+            System.ComponentModel.Win32Exception native = error as System.ComponentModel.Win32Exception;
+            if (native != null) return FailureCode(native.NativeErrorCode);
+            COMException com = error as COMException;
+            // The finite low word retains Task Scheduler HRESULT detail as
+            // well as Win32 HRESULTs. It does not assert a Win32 facility.
+            if (com != null) return FailureCode(com.ErrorCode & 0xFFFF);
+            return FailureCode(NativeHResult(error.HResult));
         }
 
         [StructLayout(LayoutKind.Sequential)]
@@ -257,7 +276,7 @@ namespace K5VisionDesktop
         }
         private static void PrepareCode(string root)
         {
-            refusalPhase = RefusalPhase.Preflight;
+            refusalPhase = RefusalPhase.CodePreparation;
             Custody.AdmitCode(Path.GetDirectoryName(root), root);
             if (!Directory.Exists(root)) Directory.CreateDirectory(root, CodeDirectorySecurity(true));
             else Custody.AdmitCode(root, root);
@@ -590,6 +609,7 @@ namespace K5VisionDesktop
             // An orphaned Setup helper must finish before the recovery actor
             // restores a transaction. This process-held lease is independent
             // of Setup's installation lease and is abandoned on helper exit.
+            refusalPhase = RefusalPhase.UpgradeLease;
             try
             {
                 using (UpgradeOperationLease operationLease = new UpgradeOperationLease())
@@ -599,7 +619,8 @@ namespace K5VisionDesktop
                     return ExecuteCore(operation, root);
                 }
             }
-            catch { return FailureCode(0); }
+            catch (Refused error) { return error.Code; }
+            catch (Exception error) { return ExceptionFailureCode(error); }
         }
 
         private static int ExecuteCore(string operation, string root)

@@ -13,15 +13,19 @@ import hashlib
 import importlib.util
 import json
 import os
+import py_compile
 import re
 import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parents[1]
 SERVICE_SOURCE = "runtime/Lib/site-packages/k5vision/service_setup.py"
+SERVICE_BYTECODE = "runtime/Lib/site-packages/k5vision/__pycache__/service_setup.cpython-312.pyc"
+SERVICE_FILENAME = "k5vision/service_setup.py"
 FAULT_MARKER = "qualification-only rollback startup failure"
 HASH = re.compile(r"[0-9a-f]{64}\Z")
 SECRET_ENVIRONMENT = {
@@ -80,6 +84,55 @@ def inventory(payload):
     return result
 
 
+def compile_service_bytecode(source):
+    """Reproduce the sealed cache without importing or executing its code."""
+    require(
+        sys.implementation.name == "cpython"
+        and sys.version_info[:3] == (3, 12, 10)
+        and sys.implementation.cache_tag == "cpython-312"
+        and sys.pycache_prefix is None,
+        "Service bytecode requires exact CPython 3.12.10 without a cache prefix",
+    )
+    require(type(source) is bytes and 0 < len(source) <= 1024**2, "Service source exceeds bound")
+    with tempfile.TemporaryDirectory(prefix="k5-rollback-bytecode-") as owned:
+        temporary = Path(owned)
+        source_path, cache_path = temporary / "service_setup.py", temporary / "service_setup.pyc"
+        source_path.write_bytes(source)
+        py_compile.compile(
+            str(source_path),
+            cfile=str(cache_path),
+            dfile=SERVICE_FILENAME,
+            doraise=True,
+            optimize=0,
+            invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH,
+        )
+        require(cache_path.stat().st_size <= 16 * 1024**2, "Service bytecode exceeds bound")
+        raw = cache_path.read_bytes()
+    require(
+        raw[:4] == importlib.util.MAGIC_NUMBER
+        and int.from_bytes(raw[4:8], "little") == 3
+        and raw[8:16] == importlib.util.source_hash(source),
+        "Service checked-hash bytecode header differs",
+    )
+    return raw
+
+
+def service_bytecode_member(names):
+    """Admit only the canonical opt-zero cache, never an alternate import path."""
+    prefix = "runtime/lib/site-packages/k5vision/"
+    matches = [
+        name
+        for name in names
+        if name.casefold().startswith(prefix + "__pycache__/service_setup.")
+        or name.casefold() in {prefix + "service_setup.pyc", prefix + "service_setup.pyo"}
+    ]
+    require(
+        not matches or matches == [SERVICE_BYTECODE],
+        "Service bytecode path or optimization differs",
+    )
+    return bool(matches)
+
+
 def verify_payload(payload, *, head_sha, launcher_sha256):
     """Require exact bytes and inventory, including the separately pinned launcher."""
     require(re.fullmatch(r"[0-9a-f]{40}", head_sha) is not None, "Source identity differs")
@@ -126,13 +179,13 @@ def verify_payload(payload, *, head_sha, launcher_sha256):
         expected[name] = {"bytes": row["bytes"], "sha256": row["sha256"]}
         seen.add(name.casefold())
     require(SERVICE_SOURCE in expected, "Canonical service bridge is absent")
-    require(
-        not any(
-            name.startswith("runtime/Lib/site-packages/k5vision/__pycache__/service_setup.")
-            for name in expected
-        ),
-        "Precompiled service bridge is not admitted for fault injection",
-    )
+    has_bytecode = service_bytecode_member(expected)
+    if has_bytecode:
+        require(
+            expected[SERVICE_SOURCE]["bytes"] <= 1024**2
+            and 16 <= expected[SERVICE_BYTECODE]["bytes"] <= 16 * 1024**2,
+            "Service source or bytecode exceeds bound",
+        )
     observed = inventory(payload)
     require(
         set(observed) == set(expected) | {"K5Vision.exe", "payload-manifest.json"},
@@ -143,6 +196,12 @@ def verify_payload(payload, *, head_sha, launcher_sha256):
         "Canonical payload bytes differ",
     )
     require(observed["K5Vision.exe"]["sha256"] == launcher_sha256, "Canonical launcher differs")
+    if has_bytecode:
+        require(
+            (payload / SERVICE_BYTECODE).read_bytes()
+            == compile_service_bytecode((payload / SERVICE_SOURCE).read_bytes()),
+            "Service bytecode does not reproduce its admitted source",
+        )
     with (payload / "K5Vision.exe").open("rb") as stream:
         require(stream.read(2) == b"MZ", "Canonical native launcher is absent")
     return observed
@@ -240,6 +299,9 @@ def build_fixture(
     source = payload / SERVICE_SOURCE
     source.write_bytes(inject_startup_failure(source.read_bytes()))
     require(digest(source) != before[SERVICE_SOURCE]["sha256"], "Fixture startup fault is absent")
+    has_bytecode = SERVICE_BYTECODE in before
+    if has_bytecode:
+        (payload / SERVICE_BYTECODE).write_bytes(compile_service_bytecode(source.read_bytes()))
     (payload / "K5Vision.exe").unlink()
     builder = load_helper("build_desktop_payload")
     builder.write_manifest(payload, head_sha, output / "PayloadIdentity.generated.cs")
@@ -260,8 +322,11 @@ def build_fixture(
     after = verify_payload(payload, head_sha=head_sha, launcher_sha256=fixture_launcher)
     require(set(before) == set(after), "Fault fixture inventory changed")
     changed = sorted(name for name in before if before[name] != after[name])
+    expected_changes = [SERVICE_SOURCE, "K5Vision.exe", "payload-manifest.json"]
+    if has_bytecode:
+        expected_changes.append(SERVICE_BYTECODE)
     require(
-        changed == sorted([SERVICE_SOURCE, "K5Vision.exe", "payload-manifest.json"]),
+        changed == sorted(expected_changes),
         "Fault fixture changed an unexpected payload member",
     )
     installer = output / "installer"
@@ -320,6 +385,17 @@ def build_fixture(
         "fixture_setup_sha256": digest(setup),
         "fixture_setup_bytes": setup.stat().st_size,
     }
+    if has_bytecode:
+        metadata["service_bytecode"] = {
+            "compiler": "CPython 3.12.10",
+            "cache_tag": "cpython-312",
+            "invalidation": "checked-hash",
+            "optimization": 0,
+            "path": SERVICE_BYTECODE,
+            "source_filename": SERVICE_FILENAME,
+            "sha256_before": before[SERVICE_BYTECODE]["sha256"],
+            "sha256_after": after[SERVICE_BYTECODE]["sha256"],
+        }
     require(
         metadata["fixture_setup_sha256"] != canonical_setup_sha256,
         "Fault fixture Setup must differ from the canonical candidate",
