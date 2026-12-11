@@ -1,0 +1,123 @@
+{
+  "schema_version": 1,
+  "source_head": "74c152c372b0148234b0555cec4f1f5661c5e000",
+  "source_file_count": 821,
+  "qualification_lanes": [
+    "focused-setup",
+    "focused-onvif",
+    "focused-cameras",
+    "camera",
+    "motion",
+    "service",
+    "time",
+    "clock1",
+    "clock2",
+    "upgrade",
+    "boot",
+    "integration-admission",
+    "rollback",
+    "rollback-boot"
+  ],
+  "runtime_files": [
+    {
+      "path": "private_beta.py",
+      "bytes": 22165,
+      "sha256": "6f3fa464e5a659f4f6a657ee7e66976c3aa03e7e0a9cf3664147f44921f3f9b4"
+    },
+    {
+      "path": "gate_runner.py",
+      "bytes": 21133,
+      "sha256": "2c456287e620cd502e9ff52b6ef95c1c605a266eb8cefa783e92de9d7c0fe3ee"
+    },
+    {
+      "path": "gate-plan.json",
+      "bytes": 4816,
+      "sha256": "ca0d9bd80eaadae58ccbf2e9aa7be2d7efbfea3d817bd71daa7adb98ec2abf3b"
+    },
+    {
+      "path": "clock/private_clock.py",
+      "bytes": 6990,
+      "sha256": "c58bb619fd577508abedc1bc118110b28cce10505bbd608339973d0a430b6b37"
+    },
+    {
+      "path": "boot_upgrade/boot_gate.py",
+      "bytes": 2877,
+      "sha256": "a7bdbfa7d789573c2bf64f5861b34a355147539146e342b372987fdfd0db0eb5"
+    },
+    {
+      "path": "boot_upgrade/upgrade_gate.py",
+      "bytes": 2647,
+      "sha256": "d4f07da2813396698b265f6c8df6cbd20993f05cfa9260470196a5c223443a2d"
+    },
+    {
+      "path": "boot_upgrade/build_legacy_baseline.py",
+      "bytes": 8854,
+      "sha256": "d117b900f3b5d2fb765099216d25639fc3806713795c5e8e1fd67a6363ab6399"
+    },
+    {
+      "path": "boot_upgrade/run_legacy_upgrade.ps1",
+      "bytes": 5898,
+      "sha256": "41bfc5147d1ee06b4a06440f3b774a9f351ca06c90d53117f286909c2e3bf915"
+    },
+    {
+      "path": "boot_upgrade/run_planned_boot.ps1",
+      "bytes": 16421,
+      "sha256": "895b36d3db56c187df905bb082d4047d0b918c30e705d798c9b14021de15f5da"
+    },
+    {
+      "path": "boot_upgrade/boot-tool-manifest.json",
+      "bytes": 1808,
+      "sha256": "0c12c4ca0ae3ac9ac50bb69e8adcf82aa9c54712c7a56ee23128a37719d4993b"
+    },
+    {
+      "path": "boot_upgrade/qa/probe_windows_guest_recording.ps1",
+      "bytes": 118666,
+      "sha256": "ab0152dfd13ad5ce4093e3d7692f16ce6ba6c78e2b846e722ed5d4bea00a83f1"
+    },
+    {
+      "path": "boot_upgrade/qa/windows_guest_boot_sequence_controls.ps1",
+      "bytes": 6175,
+      "sha256": "84204b182165214c3cf46558ff812c87892b6213a0529d7641a2ea3606cb48c0"
+    },
+    {
+      "path": "boot_upgrade/qa/windows_guest_bootstrap.cs",
+      "bytes": 27811,
+      "sha256": "b8ef1a885d876d0a66833b3350221bd66794f972843e418815628278b9163909"
+    },
+    {
+      "path": "boot_upgrade/qa/windows_guest_bootstrap_controls.cs",
+      "bytes": 5544,
+      "sha256": "4757e92ab04d387d9d04f0572949c1224dbfa2f25222cb5680290577ec30c837"
+    },
+    {
+      "path": "boot_upgrade/qa/windows_guest_logon_identity_controls.ps1",
+      "bytes": 8988,
+      "sha256": "7cdaac46bfb21e52a0fe717683adc52f3192ccf860d7cc2561acfbb89482f1fb"
+    },
+    {
+      "path": "boot_upgrade/qa/windows_guest_witness.ps1",
+      "bytes": 66747,
+      "sha256": "0c95c4a387964a76f4aee9a26b991646b187bc0d02b39c776c94ca02909129a6"
+    },
+    {
+      "path": "rollback/fault_fixture.py",
+      "bytes": 6392,
+      "sha256": "ba60e822f06dfd75d11c285e8f92aa27b537342cac3eb94a13cc8779ec9f2448"
+    },
+    {
+      "path": "rollback/guest_pending_update.py",
+      "bytes": 15953,
+      "sha256": "be7ea4ec2cb31622308870a291393bf3a1ca7d11eb79a82a7db3e02d69abb2e3"
+    },
+    {
+      "path": "rollback/stage_pending_boot.py",
+      "bytes": 6038,
+      "sha256": "4674ae9d580767d296a305e7c1de21bb6cb371322d2d20498284c53f16d593fc"
+    },
+    {
+      "path": "rollback/pending_boot.py",
+      "bytes": 16217,
+      "sha256": "3aa6833493534958b915dcdc826cab1f52bab213719f80e0086fee85073760cc"
+    }
+  ]
+}
