@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import math
 import secrets
@@ -12,6 +13,41 @@ import time
 from datetime import UTC, datetime
 
 _NTP_EPOCH = 2_208_988_800
+_LOCAL_NETWORKS = tuple(
+    ipaddress.ip_network(value)
+    for value in (
+        "10.0.0.0/8",
+        "100.64.0.0/10",
+        "127.0.0.0/8",
+        "169.254.0.0/16",
+        "172.16.0.0/12",
+        "192.168.0.0/16",
+        "::1/128",
+        "fc00::/7",
+        "fe80::/10",
+    )
+)
+
+
+def local_reference_server(value: str) -> str:
+    """Admit explicit local numeric peers without consulting any DNS service."""
+    if type(value) is not str or value != value.strip() or "%" in value:
+        raise ValueError("A local numeric time reference is required")
+    try:
+        address = ipaddress.ip_address(value)
+    except ValueError:
+        raise ValueError("A local numeric time reference is required") from None
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        address = address.ipv4_mapped
+    if (
+        address.is_multicast
+        or address.is_unspecified
+        or not any(
+            address.version == network.version and address in network for network in _LOCAL_NETWORKS
+        )
+    ):
+        raise ValueError("A local numeric time reference is required")
+    return str(address)
 
 
 def _timestamp(raw: bytes, near: float) -> float:
@@ -27,7 +63,10 @@ def measure(server: str, *, port: int = 123, timeout: float = 2.0) -> dict:
     time service or evidence that Windows Time itself accepted that reference.
     The owning parent bounds DNS resolution and the entire child lifetime.
     """
-    addresses = socket.getaddrinfo(server, port, type=socket.SOCK_DGRAM)
+    server = local_reference_server(server)
+    addresses = socket.getaddrinfo(
+        server, port, type=socket.SOCK_DGRAM, flags=socket.AI_NUMERICHOST
+    )
     deadline = time.monotonic() + timeout
     for family, kind, protocol, _name, address in addresses[:4]:
         remaining = deadline - time.monotonic()

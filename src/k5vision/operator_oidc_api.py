@@ -20,7 +20,7 @@ from k5vision.operator_identity_security import (
     AccountSecurityUnavailable,
     SecondFactorRequired,
 )
-from k5vision.operator_oidc import OIDCError
+from k5vision.operator_oidc import OIDCError, _url
 from k5vision.operator_role_policy import PERMISSIONS
 from k5vision.operator_role_policy_api import (
     effective_permissions,
@@ -148,6 +148,8 @@ def install_oidc_api(
             # site-wide trust boundary on behalf of stronger administrators.
             require_grant(app, current, PERMISSIONS)
             try:
+                if payload.enabled:
+                    _url(payload.issuer)
                 value = oidc.store.configure(**payload.model_dump())
             except (AccountSecurityError, ValueError):
                 raise HTTPException(422, "sso_configuration_refused") from None
@@ -230,7 +232,9 @@ def install_oidc_api(
         try:
             value = oidc.store.provider()
             return {
-                "available": value["configured"] and value["enabled"],
+                "available": value["configured"]
+                and value["enabled"]
+                and value.get("offline_compatible", False),
                 "display_name": value["display_name"],
             }
         except AccountSecurityError:

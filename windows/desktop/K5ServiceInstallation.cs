@@ -15,7 +15,7 @@ namespace K5VisionDesktop
 {
     // Invoked only by the hash-pinned native installer guard. No supplied
     // command, account, service name, executable or data path is accepted.
-    internal static class ServiceInstallation
+    internal static partial class ServiceInstallation
     {
         internal const string Name = "K5VisionRecorder";
         internal const string Account = "NT SERVICE\\K5VisionRecorder";
@@ -587,6 +587,23 @@ namespace K5VisionDesktop
 
         internal static int Execute(string operation, string root)
         {
+            // An orphaned Setup helper must finish before the recovery actor
+            // restores a transaction. This process-held lease is independent
+            // of Setup's installation lease and is abandoned on helper exit.
+            try
+            {
+                using (UpgradeOperationLease operationLease = new UpgradeOperationLease())
+                {
+                    if (operation.StartsWith("upgrade-", StringComparison.Ordinal))
+                        return UpgradeExecute(operation, root);
+                    return ExecuteCore(operation, root);
+                }
+            }
+            catch { return FailureCode(0); }
+        }
+
+        private static int ExecuteCore(string operation, string root)
+        {
             IntPtr manager = IntPtr.Zero, service = IntPtr.Zero;
             try
             {
@@ -643,7 +660,7 @@ namespace K5VisionDesktop
                     // Automatic boot is enabled only after the private legacy
                     // guard is durable. An interrupted install cannot boot an
                     // unmarked, empty replacement site.
-                    RequireWin32(ChangeServiceConfig(service, 0xFFFFFFFF, 2, 0xFFFFFFFF, null,
+                    RequireWin32(ChangeServiceConfig(service, 0xFFFFFFFF, UpgradeActivationPending() ? 3u : 2u, 0xFFFFFFFF, null,
                         null, IntPtr.Zero, null, Account, null, "K5 Vision Recorder"));
                     return 0;
                 }

@@ -169,6 +169,20 @@ Setup preserves the machine site's accounts, cameras and recordings. Removing K5
 through **Windows Settings → Apps → Installed apps** removes the service and
 application while preserving site data; reinstalling can use that data again.
 
+The candidate stages a verified copy of an admitted previous machine installation
+before replacing it. If activation fails or Setup is interrupted, a protected
+Windows recovery task restores the previous application, uninstaller and service
+configuration. Close a failed Setup when prompted so recovery can finish. The
+task also runs after Windows starts. It preserves current compatible accounts,
+MFA, camera settings and audit changes rather than rewinding accepted changes;
+recordings and exports remain outside the application replacement.
+
+Automatic recovery currently admits service build `5247fd9` and compatible
+installations successfully recorded by this installer. Unsupported machine
+versions are refused before replacement. This implementation requires its own
+failed-activation, interrupted-Setup and pending-update planned-reboot Windows
+qualification before a release claims automatic recovery.
+
 For an older per-user installation, sign in to Windows with the account that owns
 that K5 site, close the previous K5 app, and install the new candidate. This same
 Windows account must have administrator permission; approving elevation with a

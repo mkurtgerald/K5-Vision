@@ -8,6 +8,8 @@ import importlib.util
 import io
 import json
 import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
@@ -269,6 +271,43 @@ def test_repeated_selection_remains_idempotent_after_runtime_import(policy_runti
     policy_runtime.configure()
     assert sys.modules["openvino_telemetry"] is package
     assert package.Telemetry is selected
+
+
+def test_concurrent_in_process_callers_select_one_complete_policy(policy_runtime, monkeypatch):
+    compiling = threading.Event()
+    release = threading.Event()
+    second_started = threading.Event()
+    compiled = []
+
+    def controlled_compile(source, filename, mode):
+        compiled.append(filename)
+        if len(compiled) == 1:
+            compiling.set()
+            if not release.wait(2):
+                raise RuntimeError("Controlled policy compilation was not released")
+        return compile(source, filename, mode)
+
+    def configure(second=False):
+        if second:
+            second_started.set()
+        policy_runtime.configure()
+        return sys.modules["openvino_telemetry"].Telemetry
+
+    monkeypatch.setattr(policy_runtime.policy, "compile", controlled_compile, raising=False)
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        first = workers.submit(configure)
+        try:
+            assert compiling.wait(1)
+            second = workers.submit(configure, True)
+            assert second_started.wait(1)
+            # The first admitted selection is deliberately incomplete; a second
+            # caller must neither return nor replace its class before publication.
+            with pytest.raises(TimeoutError):
+                second.result(timeout=0.1)
+        finally:
+            release.set()
+        assert first.result(timeout=1) is second.result(timeout=1)
+    assert compiled == ["<k5-local-person-usage-policy>"]
 
 
 @pytest.mark.parametrize("defect", ["module", "export", "spec", "path"])

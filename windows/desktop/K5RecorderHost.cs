@@ -18,6 +18,415 @@ using Microsoft.Win32.SafeHandles;
 
 namespace K5VisionDesktop
 {
+    internal sealed class RecorderIdleSleepRequest : IDisposable
+    {
+        // REASON_CONTEXT contains a union. Its full Detailed member supplies
+        // the native union size/alignment (24 bytes on x64, 16 on x86); the
+        // first pointer also occupies SimpleReasonString's offset. Only that
+        // pointer is populated with POWER_REQUEST_CONTEXT_SIMPLE_STRING.
+        [StructLayout(LayoutKind.Sequential)]
+        private struct ReasonUnion
+        {
+            internal IntPtr SimpleReasonString;
+            internal uint LocalizedReasonId, ReasonStringCount;
+            internal IntPtr ReasonStrings;
+        }
+        [StructLayout(LayoutKind.Sequential)]
+        private struct ReasonContext
+        {
+            internal uint Version, Flags;
+            internal ReasonUnion Reason;
+        }
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern SafeFileHandle PowerCreateRequest(ref ReasonContext context);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool PowerSetRequest(SafeFileHandle request, int requestType);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool PowerClearRequest(SafeFileHandle request, int requestType);
+
+        private const int SystemRequired = 1;
+        private readonly object gate = new object();
+        private SafeFileHandle handle;
+        private bool requested, disposed, clearSucceeded;
+        private int errorCode, releaseErrorCode;
+
+        internal RecorderIdleSleepRequest()
+        {
+            IntPtr reason = Marshal.StringToHGlobalUni("K5 Vision unattended camera recording");
+            try
+            {
+                ReasonContext context = new ReasonContext();
+                context.Flags = 1; // Version 0, POWER_REQUEST_CONTEXT_SIMPLE_STRING.
+                context.Reason.SimpleReasonString = reason;
+                handle = PowerCreateRequest(ref context);
+                if (handle == null || handle.IsInvalid)
+                { errorCode = Marshal.GetLastWin32Error(); return; }
+                if (!PowerSetRequest(handle, SystemRequired))
+                { errorCode = Marshal.GetLastWin32Error(); return; }
+                requested = true;
+            }
+            catch (DllNotFoundException) { errorCode = 126; }
+            catch (EntryPointNotFoundException) { errorCode = 127; }
+            finally
+            {
+                Marshal.FreeHGlobal(reason);
+                if (!requested && handle != null) { handle.Dispose(); handle = null; }
+            }
+        }
+
+        // A successful Set is not a guarantee that Windows will stay awake:
+        // explicit sleep and Windows power policy can terminate this request.
+        internal string State { get { lock (gate) return disposed ? "released" : requested ? "requested" : "unavailable"; } }
+        internal int ErrorCode { get { lock (gate) return errorCode; } }
+        internal bool ClearSucceeded { get { lock (gate) return clearSucceeded; } }
+        internal int ReleaseErrorCode { get { lock (gate) return releaseErrorCode; } }
+
+        public void Dispose()
+        {
+            lock (gate)
+            {
+                if (disposed) return;
+                try
+                {
+                    clearSucceeded = !requested || PowerClearRequest(handle, SystemRequired);
+                    if (!clearSucceeded)
+                        releaseErrorCode = Marshal.GetLastWin32Error();
+                }
+                finally
+                {
+                    // CloseHandle also releases the process-owned request if
+                    // Clear fails; process death closes it without managed cleanup.
+                    requested = false; disposed = true;
+                    if (handle != null) { handle.Dispose(); handle = null; }
+                }
+            }
+        }
+    }
+
+    internal sealed class RecorderResumeNotification : IDisposable
+    {
+        [UnmanagedFunctionPointer(CallingConvention.Winapi)]
+        private delegate uint NotificationCallback(IntPtr context, uint type, IntPtr setting);
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct SubscribeParameters
+        {
+            internal IntPtr Callback, Context;
+        }
+
+        [DllImport("powrprof.dll", ExactSpelling = true)]
+        private static extern uint PowerRegisterSuspendResumeNotification(uint flags,
+            ref SubscribeParameters recipient, out IntPtr registration);
+        [DllImport("powrprof.dll", ExactSpelling = true)]
+        private static extern uint PowerUnregisterSuspendResumeNotification(IntPtr registration);
+
+        // Windows does not document callback quiescence on unregister. A static
+        // delegate stays rooted for the process lifetime; opaque tokens are never
+        // reused and are looked up rather than dereferenced as managed pointers.
+        private static readonly object RegistryGate = new object();
+        private static readonly Dictionary<IntPtr, RecorderResumeNotification> Registry =
+            new Dictionary<IntPtr, RecorderResumeNotification>();
+        private static readonly NotificationCallback NativeCallback = Dispatch;
+        private static readonly IntPtr NativeCallbackPointer = Marshal.GetFunctionPointerForDelegate(NativeCallback);
+        private static int nextToken;
+
+        private readonly object gate = new object();
+        private Action action;
+        private IntPtr token, registration;
+        private bool accepting, disposed, notificationFailed;
+        private string state = "unavailable";
+        private int errorCode;
+
+        internal RecorderResumeNotification(Action callback)
+        {
+            if (callback == null) throw new ArgumentNullException("callback");
+            action = callback;
+            lock (RegistryGate)
+            {
+                // Int32 tokens fit either supported pointer width. Exhaustion
+                // fails without recycling a token that a late callback may hold.
+                if (nextToken == Int32.MaxValue) { errorCode = 8; action = null; return; }
+                token = new IntPtr(++nextToken);
+                accepting = true;
+                Registry.Add(token, this);
+            }
+            try
+            {
+                SubscribeParameters parameters = new SubscribeParameters {
+                    Callback = NativeCallbackPointer, Context = token };
+                IntPtr created;
+                uint result = PowerRegisterSuspendResumeNotification(2, ref parameters, out created);
+                if (result == 0 && created != IntPtr.Zero)
+                {
+                    lock (gate)
+                    {
+                        registration = created;
+                        state = notificationFailed ? "unavailable" : "requested";
+                    }
+                    return;
+                }
+                errorCode = result == 0 ? 6 : unchecked((int)result);
+            }
+            catch (DllNotFoundException) { errorCode = 126; }
+            catch (EntryPointNotFoundException) { errorCode = 127; }
+            catch
+            {
+                StopRouting();
+                throw;
+            }
+            StopRouting();
+        }
+
+        internal string State { get { lock (gate) return state; } }
+        internal int ErrorCode { get { lock (gate) return errorCode; } }
+
+        private static uint Dispatch(IntPtr context, uint type, IntPtr setting)
+        {
+            try
+            {
+                // AUTOMATIC is emitted for a real resume, including remote wake.
+                // Ignore RESUMESUSPEND (7): user interaction can deliver it much
+                // later for the same wake, resetting a policy window twice.
+                if (type != 0x12u) return 0;
+                RecorderResumeNotification recipient;
+                lock (RegistryGate)
+                    if (!Registry.TryGetValue(context, out recipient)) return 0;
+                recipient.Notify();
+            }
+            catch { } // No managed exception may escape reverse P/Invoke.
+            return 0;
+        }
+
+        private void Notify()
+        {
+            Action callback;
+            lock (gate)
+            {
+                if (!accepting) return;
+                callback = action;
+            }
+            // Never run the controller action under either bridge lock. It must
+            // only signal guarded worker state and tolerate an already-snapshotted
+            // call after Dispose starts. The worker owns/reclaims its own event.
+            try { if (callback != null) callback(); }
+            catch
+            {
+                lock (gate)
+                {
+                    notificationFailed = true;
+                    if (!disposed) { state = "unavailable"; errorCode = 31; }
+                }
+            }
+        }
+
+        private void StopRouting()
+        {
+            lock (gate) { accepting = false; action = null; }
+            lock (RegistryGate) Registry.Remove(token);
+        }
+
+        public void Dispose()
+        {
+            IntPtr owned;
+            lock (gate)
+            {
+                if (disposed) return;
+                disposed = true; accepting = false; action = null;
+                state = "stopping";
+                owned = registration;
+            }
+            lock (RegistryGate) Registry.Remove(token);
+            uint result = 0;
+            try
+            {
+                // Called by the owner's control thread, never by Dispatch.
+                // This API returns its Win32 code directly, not GetLastError.
+                if (owned != IntPtr.Zero) result = PowerUnregisterSuspendResumeNotification(owned);
+            }
+            catch (DllNotFoundException) { result = 126; }
+            catch (EntryPointNotFoundException) { result = 127; }
+            catch { result = 31; throw; }
+            finally
+            {
+                lock (gate)
+                {
+                    if (result == 0) { registration = IntPtr.Zero; state = "released"; }
+                    else { state = "unavailable"; errorCode = unchecked((int)result); }
+                }
+                // On unregister failure the native registration may remain until
+                // process exit, but its token no longer resolves and its static
+                // callback cannot refer to a freed delegate or controller.
+                GC.KeepAlive(NativeCallback);
+            }
+        }
+    }
+
+    internal sealed class RecorderSleepProtection : IDisposable
+    {
+        private readonly object gate = new object();
+        private readonly AutoResetEvent resume = new AutoResetEvent(false);
+        private readonly ManualResetEvent stop = new ManualResetEvent(false);
+        private readonly ManualResetEvent ready = new ManualResetEvent(false);
+        private readonly Thread worker;
+        private RecorderIdleSleepRequest request;
+        private RecorderResumeNotification notification;
+        private string state = "not_requested";
+        private int errorCode, resumeCount, generation;
+        private bool stopping, pending, finished, eventsDisposed, faulted;
+        private bool clearSucceeded = true;
+
+        internal RecorderSleepProtection()
+        {
+            worker = new Thread(Run) { IsBackground = true, Name = "k5-recorder-power" };
+            worker.Start();
+            // Native registration is normally immediate. A stuck power API may
+            // not hold backend startup or service shutdown indefinitely.
+            if (!ready.WaitOne(1000))
+                lock (gate) { if (state == "not_requested") { state = "unavailable"; errorCode = 1460; } }
+        }
+
+        private void Resumed()
+        {
+            lock (gate)
+            {
+                // A delegate already snapshotted by the native bridge may
+                // arrive after unregister; it must never touch a closed event.
+                if (stopping || finished) return;
+                resumeCount = Math.Min(1000000, resumeCount + 1);
+                pending = true;
+                resume.Set();
+            }
+        }
+
+        private void Release(RecorderIdleSleepRequest value)
+        {
+            if (value == null) return;
+            try { value.Dispose(); }
+            finally
+            {
+                lock (gate) clearSucceeded = clearSucceeded && value.ClearSucceeded;
+            }
+        }
+
+        private void RefreshRequest()
+        {
+            // Acquire/Set the replacement before releasing the old handle.
+            // There is no periodic refresh: only initial startup and a genuine
+            // canonical PBT_APMRESUMEAUTOMATIC notification can reach this call.
+            RecorderIdleSleepRequest replacement = new RecorderIdleSleepRequest();
+            RecorderIdleSleepRequest previous = null;
+            bool keep = false;
+            lock (gate)
+            {
+                if (!stopping)
+                {
+                    if (replacement.State == "requested")
+                    {
+                        previous = request; request = replacement; keep = true;
+                        state = "requested"; errorCode = 0;
+                        generation = Math.Min(1000000, generation + 1);
+                    }
+                    else
+                    {
+                        // Retain the old handle as best effort, but never
+                        // describe it as a successfully renewed request.
+                        state = "unavailable"; errorCode = replacement.ErrorCode;
+                    }
+                }
+            }
+            if (!keep) Release(replacement);
+            Release(previous);
+        }
+
+        private void Run()
+        {
+            try
+            {
+                // Register first so sleep/resume during initial creation cannot
+                // go unnoticed. Events already delivered before creation are
+                // covered by the initial fresh request; later ones stay pending.
+                RecorderResumeNotification subscribed = new RecorderResumeNotification(Resumed);
+                lock (gate) { notification = subscribed; pending = false; }
+                RefreshRequest();
+                ready.Set();
+                WaitHandle[] signals = new WaitHandle[] { stop, resume };
+                while (WaitHandle.WaitAny(signals) == 1)
+                {
+                    bool refresh;
+                    lock (gate) { refresh = !stopping && pending; pending = false; }
+                    if (refresh) RefreshRequest();
+                }
+            }
+            catch (Exception failure)
+            {
+                // Power assistance must not crash or disable camera recording.
+                lock (gate) { faulted = true; state = "unavailable"; errorCode = failure.HResult & 65535; }
+            }
+            finally
+            {
+                // Stop accepting even a callback snapshotted before token
+                // removal. Release the power handle before unregister, whose
+                // native implementation might itself be slow or fail.
+                lock (gate) stopping = true;
+                try { Release(request); }
+                catch (Exception failure)
+                { lock (gate) { faulted = true; clearSucceeded = false; errorCode = failure.HResult & 65535; } }
+                finally
+                {
+                    try { if (notification != null) notification.Dispose(); }
+                    catch (Exception failure)
+                    { lock (gate) { faulted = true; errorCode = failure.HResult & 65535; } }
+                    finally
+                    {
+                        lock (gate) { finished = true; state = faulted ? "unavailable" : "released"; }
+                        ready.Set();
+                    }
+                }
+            }
+        }
+
+        internal void AddStatus(Dictionary<string, object> status)
+        {
+            lock (gate)
+            {
+                status["idle_sleep_request"] = state;
+                status["idle_sleep_error"] = errorCode;
+                status["idle_sleep_resume_notifications"] = notification == null ? "unknown" : notification.State;
+                status["idle_sleep_resume_error"] = notification == null ? 0 : notification.ErrorCode;
+                status["idle_sleep_resume_count"] = resumeCount;
+                status["idle_sleep_generation"] = generation;
+            }
+        }
+        internal bool Stopped { get { lock (gate) return finished; } }
+        internal bool ClearSucceeded { get { lock (gate) return clearSucceeded; } }
+
+        public void Dispose()
+        {
+            lock (gate)
+            {
+                if (eventsDisposed) return;
+                if (!stopping) { stopping = true; stop.Set(); }
+            }
+            if (worker == Thread.CurrentThread || !worker.Join(2000))
+            {
+                lock (gate) errorCode = 1460;
+                // Do not close events under a still-running native call or
+                // callback. The worker remains rooted until it finishes, and
+                // Windows closes its power handle if the process exits first.
+                return;
+            }
+            lock (gate)
+            {
+                if (eventsDisposed) return;
+                resume.Dispose(); stop.Dispose(); ready.Dispose();
+                eventsDisposed = true;
+            }
+        }
+    }
+
     internal static class RecorderProcessIdentity
     {
         internal static bool Same(uint expectedPid, long expectedBirth, uint actualPid, long actualBirth)
@@ -1174,6 +1583,7 @@ namespace K5VisionDesktop
         private int initializing;
         private Bridge backend;
         private MigrationCoordinator migration;
+        private RecorderSleepProtection idleSleepRequest;
         private volatile bool failed;
 
         internal RecorderLifetime(string root, string data, ManualResetEvent stopping)
@@ -1212,10 +1622,20 @@ namespace K5VisionDesktop
             if (RecorderWire.Operation(request) != "status") throw new InvalidOperationException();
             bool timePending = PendingTime()["status"].Equals("pending");
             lock (gate)
-                return new Dictionary<string, object> { { "schema_version", 1 }, { "status", state },
-                    { "port", RecorderPaths.Port }, { "progress", backend == null ?
-                        (migration == null ? 0 : migration.Progress) : backend.RecordingsProgress },
+            {
+                Dictionary<string, object> result = new Dictionary<string, object> {
+                    { "schema_version", 1 }, { "status", state }, { "port", RecorderPaths.Port },
+                    { "progress", backend == null ? (migration == null ? 0 : migration.Progress) : backend.RecordingsProgress },
                     { "time_approval_pending", timePending } };
+                if (idleSleepRequest != null) idleSleepRequest.AddStatus(result);
+                else
+                {
+                    result["idle_sleep_request"] = "not_requested"; result["idle_sleep_error"] = 0;
+                    result["idle_sleep_resume_notifications"] = "unknown"; result["idle_sleep_resume_error"] = 0;
+                    result["idle_sleep_resume_count"] = 0; result["idle_sleep_generation"] = 0;
+                }
+                return result;
+            }
         }
 
         private Dictionary<string, object> PendingTime()
@@ -1351,6 +1771,10 @@ namespace K5VisionDesktop
                 if (startRequested.WaitOne(0))
                 {
                     if (backend != null) throw new InvalidOperationException();
+                    // A worker owns the idle request and renews it only after
+                    // genuine Windows resume notifications, not on a timer.
+                    RecorderSleepProtection sleepRequest = new RecorderSleepProtection();
+                    lock (gate) idleSleepRequest = sleepRequest;
                     RecorderBootstrap.Advance("serve_start");
                     Workers.Provision(root, data, CancellationToken.None);
                     backend = new Bridge(root, RecorderPaths.Request("serve"), job, true, true);
@@ -1371,11 +1795,15 @@ namespace K5VisionDesktop
         public void Dispose()
         {
             stopping.Set();
-            if (statusPipe != null) statusPipe.Dispose();
-            if (adminPipe != null) adminPipe.Dispose();
-            if (migration != null) migration.Dispose();
-            job.Dispose();
-            if (backend != null) backend.Dispose();
+            try
+            {
+                if (statusPipe != null) statusPipe.Dispose();
+                if (adminPipe != null) adminPipe.Dispose();
+                if (migration != null) migration.Dispose();
+                job.Dispose();
+                if (backend != null) backend.Dispose();
+            }
+            finally { if (idleSleepRequest != null) idleSleepRequest.Dispose(); }
             // Background setup handlers might still be finishing their bounded
             // child read; OS handles remain valid until this process exits.
         }

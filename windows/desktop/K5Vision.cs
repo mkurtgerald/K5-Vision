@@ -219,6 +219,16 @@ namespace K5VisionDesktop
             AdmitPath(path, applicationRoot, false);
         }
 
+        internal static void AdmitUpgradeStagingCode(string path, string applicationRoot, string setupSid)
+        {
+            // The recovery transaction captures this elevated Setup SID before
+            // extraction. This admission is ONLY for securing/discarding an
+            // incomplete new tree, never for executing or restoring its bytes.
+            if (!new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator) ||
+                new SecurityIdentifier(setupSid).Value != setupSid) throw new InvalidOperationException();
+            AdmitPath(path, applicationRoot, false, null, true, false, setupSid);
+        }
+
         internal static void AdmitMachineData(string path, string privateRoot)
         {
             RequireMachineBoundary(privateRoot);
@@ -262,7 +272,7 @@ namespace K5VisionDesktop
         }
 
         private static void AdmitPath(string path, string boundary, bool privateData, string privateIdentity = null,
-            bool stagingOwner = false, bool machineData = false)
+            bool stagingOwner = false, bool machineData = false, string admittedStagingOwner = null)
         {
             path = OrdinaryAbsolute(path);
             boundary = OrdinaryAbsolute(boundary);
@@ -283,7 +293,7 @@ namespace K5VisionDesktop
                 if (privateData) trusted.Add(privateIdentity ?? Program.Sid);
                 if (!privateData || !withinBoundary) trusted.Add(TrustedInstaller);
                 if (!privateData && stagingOwner && new WindowsPrincipal(WindowsIdentity.GetCurrent())
-                    .IsInRole(WindowsBuiltInRole.Administrator)) trusted.Add(Program.Sid);
+                    .IsInRole(WindowsBuiltInRole.Administrator)) trusted.Add(admittedStagingOwner ?? Program.Sid);
                 if (!trusted.Contains(owner)) throw new InvalidOperationException();
                 foreach (FileSystemAccessRule rule in security.GetAccessRules(true, true, typeof(SecurityIdentifier)))
                 {
@@ -577,10 +587,183 @@ namespace K5VisionDesktop
         }
         [DllImport("advapi32.dll", SetLastError = true)]
         private static extern bool QueryServiceStatus(IntPtr service, out ServiceStatus status);
+        [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool QueryServiceConfig(IntPtr service, IntPtr config, int size, out int needed);
+        [DllImport("advapi32.dll", SetLastError = true)]
+        private static extern bool ControlService(IntPtr service, uint control, out ServiceStatus status);
         [DllImport("advapi32.dll")]
         private static extern bool CloseServiceHandle(IntPtr handle);
 
-        private static void StartTimeService(Action admit, Stopwatch elapsed)
+        internal static bool LocalTimePeer(string value)
+        {
+            IPAddress address;
+            if (String.IsNullOrEmpty(value) || value.Contains("%") ||
+                !IPAddress.TryParse(value, out address)) return false;
+            byte[] bytes = address.GetAddressBytes();
+            // IPv4 shorthand/octal forms can be interpreted inconsistently by
+            // resolvers. Valid numeric IPv6 spellings need no DNS or canonical form.
+            if (bytes.Length == 4 && !String.Equals(value, address.ToString(),
+                StringComparison.OrdinalIgnoreCase)) return false;
+            if (address.IsIPv4MappedToIPv6) return LocalTimePeer(address.MapToIPv4().ToString());
+            if (IPAddress.IsLoopback(address)) return true;
+            if (bytes.Length == 4)
+                return bytes[0] == 10 || (bytes[0] == 100 && bytes[1] >= 64 && bytes[1] <= 127) ||
+                    (bytes[0] == 169 && bytes[1] == 254) ||
+                    (bytes[0] == 172 && bytes[1] >= 16 && bytes[1] <= 31) ||
+                    (bytes[0] == 192 && bytes[1] == 168);
+            return bytes.Length == 16 &&
+                ((bytes[0] & 0xfe) == 0xfc || (bytes[0] == 0xfe && (bytes[1] & 0xc0) == 0x80));
+        }
+
+        private static void ReadTimeSources(out string mode, out string raw, out bool policyManaged)
+        {
+            mode = null; raw = null; policyManaged = false;
+            using (Microsoft.Win32.RegistryKey parameters = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(
+                @"SYSTEM\CurrentControlSet\Services\W32Time\Parameters", false))
+            {
+                if (parameters == null) throw new InvalidOperationException();
+                mode = parameters.GetValue("Type", null,
+                    Microsoft.Win32.RegistryValueOptions.DoNotExpandEnvironmentNames) as string;
+                raw = parameters.GetValue("NtpServer", null,
+                    Microsoft.Win32.RegistryValueOptions.DoNotExpandEnvironmentNames) as string;
+            }
+            using (Microsoft.Win32.RegistryKey policy = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(
+                @"SOFTWARE\Policies\Microsoft\W32Time\Parameters", false))
+            {
+                if (policy == null) return;
+                object policyType = policy.GetValue("Type", null,
+                    Microsoft.Win32.RegistryValueOptions.DoNotExpandEnvironmentNames);
+                object policyPeers = policy.GetValue("NtpServer", null,
+                    Microsoft.Win32.RegistryValueOptions.DoNotExpandEnvironmentNames);
+                policyManaged = policyType != null || policyPeers != null;
+                if (policyType != null) mode = policyType as string;
+                if (policyPeers != null) raw = policyPeers as string;
+            }
+        }
+
+        private static void AdmitCurrentTimeSources()
+        {
+            string mode, raw; bool policyManaged;
+            ReadTimeSources(out mode, out raw, out policyManaged);
+            if (mode == "NT5DS") return;
+            if (mode != "NTP" || raw == null || raw.Length > 4096)
+                throw new LocalReferenceRequired();
+            string[] servers = raw.Split((char[])null, StringSplitOptions.RemoveEmptyEntries);
+            if (servers.Length < 1 || servers.Length > 4 ||
+                servers.Any(server => !LocalTimePeer(server.Split(',')[0])))
+                throw new LocalReferenceRequired();
+        }
+
+        private sealed class TimeConfigurationSnapshot
+        {
+            internal string Type, Servers;
+            internal Microsoft.Win32.RegistryValueKind TypeKind, ServersKind;
+            internal bool TypePresent, ServersPresent;
+            internal uint State, Start;
+        }
+
+        private static TimeConfigurationSnapshot CaptureTimeConfiguration()
+        {
+            TimeConfigurationSnapshot value = new TimeConfigurationSnapshot();
+            using (Microsoft.Win32.RegistryKey parameters = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(
+                @"SYSTEM\CurrentControlSet\Services\W32Time\Parameters", false))
+            {
+                if (parameters == null) throw new InvalidOperationException();
+                object type = parameters.GetValue("Type", null, Microsoft.Win32.RegistryValueOptions.DoNotExpandEnvironmentNames);
+                object servers = parameters.GetValue("NtpServer", null, Microsoft.Win32.RegistryValueOptions.DoNotExpandEnvironmentNames);
+                if ((type != null && !(type is string)) || (servers != null && !(servers is string)))
+                    throw new InvalidOperationException();
+                value.Type = type as string; value.Servers = servers as string;
+                if ((value.Type != null && value.Type.Length > 4096) ||
+                    (value.Servers != null && value.Servers.Length > 4096)) throw new InvalidOperationException();
+                value.TypePresent = type != null; value.ServersPresent = servers != null;
+                if (value.TypePresent) value.TypeKind = parameters.GetValueKind("Type");
+                if (value.ServersPresent) value.ServersKind = parameters.GetValueKind("NtpServer");
+            }
+            IntPtr manager = OpenSCManager(null, null, 1), service = IntPtr.Zero, buffer = IntPtr.Zero;
+            if (manager == IntPtr.Zero) throw new UnauthorizedAccessException();
+            try
+            {
+                service = OpenService(manager, "W32Time", 0x0001 | 0x0004);
+                if (service == IntPtr.Zero) throw new UnauthorizedAccessException();
+                ServiceStatus status;
+                if (!QueryServiceStatus(service, out status) || (status.State != 1 && status.State != 4))
+                    throw new InvalidOperationException();
+                value.State = status.State;
+                int needed;
+                QueryServiceConfig(service, IntPtr.Zero, 0, out needed);
+                if (needed < 12 || needed > 65536) throw new InvalidOperationException();
+                buffer = Marshal.AllocHGlobal(needed);
+                if (!QueryServiceConfig(service, buffer, needed, out needed)) throw new InvalidOperationException();
+                value.Start = (uint)Marshal.ReadInt32(buffer, 4);
+                if (value.Start > 4) throw new InvalidOperationException();
+            }
+            finally
+            {
+                if (buffer != IntPtr.Zero) Marshal.FreeHGlobal(buffer);
+                if (service != IntPtr.Zero) CloseServiceHandle(service);
+                CloseServiceHandle(manager);
+            }
+            return value;
+        }
+
+        private static void RestoreTimeConfiguration(TimeConfigurationSnapshot prior, bool started,
+            Action admit, Stopwatch elapsed)
+        {
+            IntPtr manager = OpenSCManager(null, null, 1), service = IntPtr.Zero;
+            if (manager == IntPtr.Zero) throw new UnauthorizedAccessException();
+            try
+            {
+                service = OpenService(manager, "W32Time", 0x0002 | 0x0004 | 0x0020);
+                if (service == IntPtr.Zero) throw new UnauthorizedAccessException();
+                // Only undo a service start that this operation actually performed.
+                // Stop it BEFORE restoring an inherited (possibly public) peer.
+                if (prior.State == 1 && started)
+                {
+                    ServiceStatus status;
+                    admit();
+                    if (!QueryServiceStatus(service, out status)) throw new InvalidOperationException();
+                    if (status.State != 1)
+                    {
+                        admit();
+                        if (!ControlService(service, 1, out status) && Marshal.GetLastWin32Error() != 1062)
+                            throw new InvalidOperationException();
+                        long deadline = Math.Min(45000, elapsed.ElapsedMilliseconds + 5000);
+                        while (true)
+                        {
+                            admit();
+                            if (!QueryServiceStatus(service, out status)) throw new InvalidOperationException();
+                            if (status.State == 1) break;
+                            if (elapsed.ElapsedMilliseconds >= deadline) throw new TimeoutException();
+                            Thread.Sleep(50);
+                        }
+                    }
+                }
+                using (Microsoft.Win32.RegistryKey parameters = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(
+                    @"SYSTEM\CurrentControlSet\Services\W32Time\Parameters", true))
+                {
+                    if (parameters == null) throw new InvalidOperationException();
+                    admit();
+                    if (prior.TypePresent) parameters.SetValue("Type", prior.Type, prior.TypeKind);
+                    else parameters.DeleteValue("Type", false);
+                    admit();
+                    if (prior.ServersPresent) parameters.SetValue("NtpServer", prior.Servers, prior.ServersKind);
+                    else parameters.DeleteValue("NtpServer", false);
+                }
+                admit();
+                if (!ChangeServiceConfig(service, UInt32.MaxValue, prior.Start, UInt32.MaxValue,
+                    null, null, IntPtr.Zero, null, null, null, null)) throw new InvalidOperationException();
+                // Do not force an old public source to refresh. Truthful read-back
+                // exposes the restored configuration; independent UTC remains unverified.
+            }
+            finally
+            {
+                if (service != IntPtr.Zero) CloseServiceHandle(service);
+                CloseServiceHandle(manager);
+            }
+        }
+
+        private static void StartTimeService(Action admit, Stopwatch elapsed, ref bool started)
         {
             IntPtr manager = OpenSCManager(null, null, 1);
             if (manager == IntPtr.Zero) throw new UnauthorizedAccessException();
@@ -594,7 +777,8 @@ namespace K5VisionDesktop
                     null, null, IntPtr.Zero, null, null, null, null))
                     throw new InvalidOperationException();
                 admit();
-                if (!StartService(service, 0, IntPtr.Zero) && Marshal.GetLastWin32Error() != 1056)
+                started = StartService(service, 0, IntPtr.Zero);
+                if (!started && Marshal.GetLastWin32Error() != 1056)
                     throw new InvalidOperationException();
                 long deadline = Math.Min(45000, elapsed.ElapsedMilliseconds + 5000);
                 ServiceStatus status;
@@ -707,6 +891,9 @@ namespace K5VisionDesktop
         }
 
         private sealed class TimeSourceUnavailable : Exception { }
+        private sealed class LocalReferenceRequired : Exception { }
+        private sealed class TimeConfigurationRestoreFailed : Exception { }
+        private sealed class TimePolicyManaged : Exception { }
 
         internal static int Execute(string requestArgument, string responseArgument)
         {
@@ -807,30 +994,66 @@ namespace K5VisionDesktop
                     throw new UnauthorizedAccessException();
                 Action admit = delegate { CheckCapability(requestPath, root, bytes, requestIdentity, owner, serviceMode); };
                 admit();
-                StartTimeService(admit, elapsed);
-                admit();
+                if (servers.Any(server => !LocalTimePeer(server))) throw new LocalReferenceRequired();
                 if (operation == "configure")
                 {
-                    using (Microsoft.Win32.RegistryKey parameters = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(
-                        @"SYSTEM\CurrentControlSet\Services\W32Time\Parameters", true))
+                    string currentMode, currentPeers; bool policyManaged;
+                    ReadTimeSources(out currentMode, out currentPeers, out policyManaged);
+                    if (policyManaged) throw new TimePolicyManaged();
+                    TimeConfigurationSnapshot prior = CaptureTimeConfiguration();
+                    bool written = false, started = false;
+                    try
                     {
-                        if (parameters == null) throw new InvalidOperationException();
+                        using (Microsoft.Win32.RegistryKey parameters = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(
+                            @"SYSTEM\CurrentControlSet\Services\W32Time\Parameters", true))
+                        {
+                            if (parameters == null) throw new InvalidOperationException();
+                            admit();
+                            parameters.SetValue("Type", mode == "domain" ? "NT5DS" : "NTP", Microsoft.Win32.RegistryValueKind.String);
+                            written = true;
+                            admit();
+                            if (mode == "manual") parameters.SetValue("NtpServer",
+                                String.Join(" ", servers.Select(s => s + ",0x9")), Microsoft.Win32.RegistryValueKind.String);
+                        }
+                        // A stopped Windows Time service must first see approved
+                        // local/domain settings, never an inherited public peer.
                         admit();
-                        parameters.SetValue("Type", mode == "domain" ? "NT5DS" : "NTP", Microsoft.Win32.RegistryValueKind.String);
+                        AdmitCurrentTimeSources();
+                        StartTimeService(admit, elapsed, ref started);
                         admit();
-                        if (mode == "manual") parameters.SetValue("NtpServer",
-                            String.Join(" ", servers.Select(s => s + ",0x9")), Microsoft.Win32.RegistryValueKind.String);
+                        AdmitCurrentTimeSources();
+                        RunTimeCommand("/config /update", elapsed, owner, admit);
                     }
-                    admit();
-                    RunTimeCommand("/config /update", elapsed, owner, admit);
+                    catch
+                    {
+                        if (written)
+                        {
+                            try { RestoreTimeConfiguration(prior, started, admit, elapsed); }
+                            catch { throw new TimeConfigurationRestoreFailed(); }
+                        }
+                        throw;
+                    }
                 }
-                else RunTimeCommand("/resync /rediscover", elapsed, owner, admit);
+                else
+                {
+                    // Re-read in the elevated helper; a backend preflight alone
+                    // cannot authorize a peer changed before native execution.
+                    AdmitCurrentTimeSources();
+                    bool started = false;
+                    StartTimeService(admit, elapsed, ref started);
+                    admit();
+                    AdmitCurrentTimeSources();
+                    RunTimeCommand("/resync /rediscover", elapsed, owner, admit);
+                }
                 admit();
                 succeeded = true; code = "completed";
             }
             catch (UnauthorizedAccessException) { code = "access_denied"; }
             catch (TimeoutException) { code = "timeout"; }
             catch (TimeSourceUnavailable) { code = "ntp_unreachable"; }
+            catch (LocalReferenceRequired) { code = "local_reference_required"; }
+            catch (TimeConfigurationRestoreFailed) { code = "configuration_restore_failed"; }
+            catch (TimePolicyManaged) { code = "policy_managed"; }
             catch { code = "operation_failed"; }
             try
             {

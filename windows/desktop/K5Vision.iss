@@ -15,8 +15,6 @@ AppId={{B495C557-C6B7-4DF6-B0B8-4D2A16E940F8}
 AppName=K5 Vision
 AppVersion=0.1 Beta Candidate
 AppPublisher=K5 Vision
-AppPublisherURL=https://github.com/mkurtgerald/K5-Vision
-AppSupportURL=https://github.com/mkurtgerald/K5-Vision/issues
 DefaultDirName={autopf}\K5 Vision
 UsePreviousAppDir=no
 DefaultGroupName=K5 Vision
@@ -75,6 +73,7 @@ var
   FinalPayloadVerified: Boolean;
   FinalFailureStage: String;
   FinalFailureCode: Integer;
+  UpgradePrepared: Boolean;
 
 function CreateMutex(var Security: TMutexSecurity; InitialOwner: Integer; Name: String): THandle;
   external 'CreateMutexW@kernel32.dll stdcall';
@@ -159,9 +158,18 @@ begin
 end;
 
 function InitializeSetup(): Boolean;
+var
+  ExitCode: Integer;
 begin
   ExtractTemporaryFile('K5VisionInstallGuard.exe');
   Result := AdmittedGuard(ExpandConstant('{tmp}\K5VisionInstallGuard.exe'));
+  if Result then begin
+    ExitCode := -1;
+    Result := Exec(ExpandConstant('{tmp}\K5VisionInstallGuard.exe'),
+      '--installation-service-upgrade-repair', '', SW_HIDE, ewWaitUntilTerminated, ExitCode) and (ExitCode = 0);
+    if not Result then
+      MsgBox('K5 Vision has unfinished update recovery. Close Setup to allow automatic recovery to continue. Recovery data has been preserved. Install check: recovery/' + IntToStr(ExitCode) + '.', mbError, MB_OK);
+  end;
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
@@ -169,20 +177,20 @@ var
   ExitCode: Integer;
 begin
   Result := '';
+  if UpgradePrepared then exit;
   if not Exec(ExpandConstant('{tmp}\K5VisionInstallGuard.exe'),
     '--installation-service-legacy-check', '', SW_HIDE, ewWaitUntilTerminated, ExitCode) or (ExitCode <> 0) then begin
     Result := 'K5 Vision could not safely inspect existing Windows profiles. No application files or recordings were changed. Sign in with the Windows account that owns the previous K5 site and try again.';
     exit;
   end;
-  // Stop only after the operator chooses Install. Never replace live recorder
-  // code, and never execute a prior installation to control an unknown service.
+  // The native transaction durably admits/snapshots the previous installation,
+  // registers automatic SYSTEM recovery, and stops recording only after the
+  // operator chooses Install. No prior launcher is executed for this operation.
+  ExitCode := -1;
   if not Exec(ExpandConstant('{tmp}\K5VisionInstallGuard.exe'),
-    '--installation-service-stop', '', SW_HIDE, ewWaitUntilTerminated, ExitCode) or (ExitCode <> 0) then
-    Result := 'K5 Vision could not stop and verify its recording service. No application files were replaced. Your account and recordings are preserved.';
-  if Result = '' then
-    if not Exec(ExpandConstant('{tmp}\K5VisionInstallGuard.exe'),
-      '--installation-service-prepare', '', SW_HIDE, ewWaitUntilTerminated, ExitCode) or (ExitCode <> 0) then
-      Result := 'K5 Vision could not secure its application folder. No application files were replaced. Your account and recordings are preserved.';
+    '--installation-service-upgrade-begin', '', SW_HIDE, ewWaitUntilTerminated, ExitCode) or (ExitCode <> 0) then
+    Result := 'K5 Vision could not prepare a recoverable update. Close Setup so automatic recovery can finish. Your account and recordings have been preserved. Install check: prepare/' + IntToStr(ExitCode) + '.'
+  else UpgradePrepared := True;
 end;
 
 procedure AdmitExtractedPayload();
@@ -250,6 +258,14 @@ begin
         FinalFailureCode := ExitCode;
         if FinalPayloadVerified then FinalPayloadVerified := ExitCode = 0;
       end;
+      if FinalPayloadVerified then begin
+        FinalFailureStage := 'commit';
+        WizardForm.StatusLabel.Caption := 'Confirming the recording service...';
+        FinalPayloadVerified := Exec(ExpandConstant('{tmp}\K5VisionInstallGuard.exe'),
+          '--installation-service-upgrade-commit', '', SW_HIDE, ewWaitUntilTerminated, ExitCode);
+        FinalFailureCode := ExitCode;
+        if FinalPayloadVerified then FinalPayloadVerified := ExitCode = 0;
+      end;
     except
       FinalPayloadVerified := False;
     end;
@@ -264,7 +280,7 @@ begin
     // Inno writes its success labels AFTER ssPostInstall. Override them here.
     WizardForm.FinishedHeadingLabel.Caption := 'K5 Vision installation failed';
     WizardForm.FinishedLabel.Caption :=
-      'K5 Vision could not verify or start the recording service. Run Setup again to repair this installation. Your account and recordings were preserved. ' +
+      'K5 Vision could not verify or start the recording service. Close Setup to allow automatic recovery. Your account and recordings have been preserved. ' +
       'Install check: ' + FinalFailureStage + '/' + IntToStr(FinalFailureCode) + '.';
     WizardForm.RunList.Visible := False;
   end;

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import array
 import asyncio
+import builtins
 import gc
 import sys
 import threading
@@ -11,7 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 import k5vision.analytics_runtime as runtime
-from k5vision.analytics_config import AnalyticsConfiguration
+from k5vision.analytics_config import AnalyticsConfiguration, AnalyticsConfigurationError
 from k5vision.media.presentation_frame import PixelFormat, PresentationVideoFrame
 
 
@@ -337,6 +338,7 @@ def test_detector_adapter_preserves_padded_bgrx_normalization_and_monotonic_trac
 def test_detector_constructs_only_reviewed_cpu_modules_after_admission(monkeypatch, tmp_path):
     calls = []
     monkeypatch.setattr(runtime, "validate_analytics_runtime", lambda c: calls.append("admitted"))
+    monkeypatch.setattr(runtime, "configure_local_person_telemetry", lambda: calls.append("policy"))
     monkeypatch.setitem(sys.modules, "numpy", SimpleNamespace())
     monkeypatch.setitem(
         sys.modules,
@@ -363,6 +365,39 @@ def test_detector_constructs_only_reviewed_cpu_modules_after_admission(monkeypat
     runtime._DetectorTracker(AnalyticsConfiguration(tmp_path))
     assert calls == [
         "admitted",
+        "policy",
         (tmp_path, {"config": {"max_people": 4, "device": "CPU"}}),
         "association",
     ]
+
+
+def test_analytics_invalid_runtime_is_refused_before_usage_policy(monkeypatch, tmp_path):
+    def forbidden():
+        pytest.fail("Invalid analytics runtime reached the usage policy")
+
+    monkeypatch.setattr(runtime, "configure_local_person_telemetry", forbidden)
+    with pytest.raises(AnalyticsConfigurationError, match="runtime admission failed"):
+        runtime._DetectorTracker(AnalyticsConfiguration(tmp_path))
+
+
+def test_analytics_policy_failure_prevents_native_and_donor_imports(monkeypatch, tmp_path):
+    stages = []
+    original_import = builtins.__import__
+
+    def refused_policy():
+        stages.append("policy")
+        raise RuntimeError("Local person usage policy is unavailable")
+
+    def guarded_import(name, *args, **kwargs):
+        if name.split(".", 1)[0] in {"numpy", "openvino", "analytics_lab"}:
+            pytest.fail("Analytics imported after the usage policy was refused")
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(
+        runtime, "validate_analytics_runtime", lambda config: stages.append("admitted")
+    )
+    monkeypatch.setattr(runtime, "configure_local_person_telemetry", refused_policy)
+    monkeypatch.setattr(builtins, "__import__", guarded_import)
+    with pytest.raises(RuntimeError, match="^Local person usage policy is unavailable$"):
+        runtime._DetectorTracker(AnalyticsConfiguration(tmp_path))
+    assert stages == ["admitted", "policy"]

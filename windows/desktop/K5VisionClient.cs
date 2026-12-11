@@ -22,6 +22,10 @@ namespace K5VisionDesktop
             // Service and installer paths never construct a graphical window.
             if (arguments.Length == 1 && arguments[0] == "--recorder-host") return RecorderHost.Run();
             if (arguments.Length == 1 && arguments[0] == "--recorder-stop") return RecorderHost.RequestStop();
+            // The SYSTEM recovery actor must wait for Setup and its machine
+            // lease before acquiring the helper-operation lease.
+            if (arguments.Length == 1 && arguments[0] == "--installation-upgrade-recover")
+                return ServiceInstallation.RecoverUpgradeActor();
             if (arguments.Length == 1 && arguments[0] == "--approve-time")
             {
                 try
@@ -222,6 +226,8 @@ namespace K5VisionDesktop
         private bool checkedPayload, busy, disposed, ready, openedBrowser, legacyProfile, exitRequested;
         private string phase = "preparing";
         private string browserDispatch = "not_requested";
+        private string idleSleepRequest = "unknown", idleSleepResumeNotifications = "unknown";
+        private int idleSleepError, idleSleepResumeError, idleSleepResumeCount, idleSleepGeneration;
         private int browserAttempts, browserNativeError;
 
         internal RecorderWindow(bool noBrowser, bool setupAdministrator)
@@ -334,6 +340,18 @@ namespace K5VisionDesktop
                 if (Convert.ToInt32(result["schema_version"]) != 1 || Convert.ToInt32(result["port"]) != 8000)
                     throw new InvalidOperationException();
                 phase = (string)result["status"]; ready = phase == "running"; open.Enabled = ready;
+                idleSleepRequest = result.ContainsKey("idle_sleep_request") && result["idle_sleep_request"] is string ?
+                    (string)result["idle_sleep_request"] : "unknown";
+                idleSleepResumeNotifications = result.ContainsKey("idle_sleep_resume_notifications") &&
+                    result["idle_sleep_resume_notifications"] is string ? (string)result["idle_sleep_resume_notifications"] : "unknown";
+                idleSleepError = result.ContainsKey("idle_sleep_error") && result["idle_sleep_error"] is int ?
+                    (int)result["idle_sleep_error"] : 0;
+                idleSleepResumeError = result.ContainsKey("idle_sleep_resume_error") && result["idle_sleep_resume_error"] is int ?
+                    (int)result["idle_sleep_resume_error"] : 0;
+                idleSleepResumeCount = result.ContainsKey("idle_sleep_resume_count") && result["idle_sleep_resume_count"] is int ?
+                    (int)result["idle_sleep_resume_count"] : 0;
+                idleSleepGeneration = result.ContainsKey("idle_sleep_generation") && result["idle_sleep_generation"] is int ?
+                    (int)result["idle_sleep_generation"] : 0;
                 approveTime.Visible = result.ContainsKey("time_approval_pending") &&
                     result["time_approval_pending"] is bool && (bool)result["time_approval_pending"];
                 setup.Visible = false; create.Visible = false; migrate.Visible = false; help.Visible = true;
@@ -363,7 +381,12 @@ namespace K5VisionDesktop
                     status.Text = browserDispatch == "failed" ?
                         "Recording service is running. Windows could not open your browser. Choose a default browser in Windows Settings, then select Open camera wall." :
                         "Recording service is running. Open the camera wall to view cameras, recordings and administration.";
-                    help.Text = "The Windows recording service starts automatically when this PC starts. Recording continues when you close this app, close the browser, or sign out of Windows.";
+                    help.Text = "Recording starts with Windows and continues after closing K5 or signing out. " +
+                        (idleSleepRequest != "requested" ?
+                        "Windows sleep prevention could not be confirmed. Automatic sleep can interrupt recording." :
+                        idleSleepResumeNotifications != "requested" ?
+                        "K5 requested Windows stay awake, but renewal after sleep is unavailable. Windows power policy still applies." :
+                        "K5 has requested that Windows stay awake. The display may turn off; Windows power policy still applies.");
                     tray.Text = "K5 Vision — recording service running";
                     if (!openedBrowser && !noBrowser) { openedBrowser = true; OpenDashboard(); }
                 }
@@ -388,6 +411,8 @@ namespace K5VisionDesktop
                 if (!disposed)
                 {
                     phase = "unavailable"; ready = false; open.Enabled = false;
+                    idleSleepRequest = "unknown"; idleSleepResumeNotifications = "unknown";
+                    idleSleepError = idleSleepResumeError = idleSleepResumeCount = idleSleepGeneration = 0;
                     status.Text = "The recording service is unavailable. Run the K5 Vision installer to repair it. Existing recordings are preserved.";
                 }
             }
@@ -496,6 +521,10 @@ namespace K5VisionDesktop
                 { "backend_exit_code", null }, { "backend_invalid_output", false }, { "backend_status", phase },
                 { "browser_dispatch", browserDispatch }, { "browser_attempts", browserAttempts },
                 { "browser_native_error", browserNativeError },
+                { "idle_sleep_request", idleSleepRequest }, { "idle_sleep_error", idleSleepError },
+                { "idle_sleep_resume_notifications", idleSleepResumeNotifications },
+                { "idle_sleep_resume_error", idleSleepResumeError },
+                { "idle_sleep_resume_count", idleSleepResumeCount }, { "idle_sleep_generation", idleSleepGeneration },
                 { "setup_administrator", setupAdministrator } });
         }
         protected override void Dispose(bool disposing)

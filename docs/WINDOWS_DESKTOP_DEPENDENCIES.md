@@ -40,6 +40,14 @@ model/native source and relinking record.
   interpreter/security updates require a newly reviewed artifact and native
   desktop acceptance; the package does not automatically upgrade itself.
 
+The native builder uses that same CPython 3.12.10 to generate optimization-level-0,
+checked-hash bytecode from the finalized site packages. Source and bytecode are
+both covered by the payload manifest. Relative code filenames avoid embedding
+the maintainer's build directory. The isolated runtime can read these files with
+`-I -B` while keeping runtime bytecode writes disabled. No OpenVINO model cache is
+prewarmed or packaged; the existing native model and decoder checks keep their
+original deadlines and assertions.
+
 ## Exact Python operator environment
 
 The desktop package installs the K5 wheel with dependency resolution disabled

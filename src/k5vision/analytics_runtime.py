@@ -16,6 +16,7 @@ from typing import Any, Protocol
 
 from k5vision.analytics_config import AnalyticsConfiguration, validate_analytics_runtime
 from k5vision.media.presentation_frame import PresentationVideoFrame
+from k5vision.operator_person_telemetry import configure_local_person_telemetry
 
 _MAX_FRAME_BYTES = 16 * 1024 * 1024
 _START_TIMEOUT_SECONDS = 15.0
@@ -48,6 +49,7 @@ class _DetectorTracker:
     def __init__(self, config: AnalyticsConfiguration) -> None:
         # Recheck after authentication and before constructing native inference.
         validate_analytics_runtime(config)
+        configure_local_person_telemetry()
         import numpy as np
         from analytics_lab.iou_tracker import SimpleIoUAssociationBackend
         from analytics_lab.openvino_omz import OpenVINOOMZConfig, OpenVINOOMZPoseBackend

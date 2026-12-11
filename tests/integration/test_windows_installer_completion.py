@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[2]
 pytestmark = pytest.mark.skipif(os.name != "nt", reason="Actual Windows installer required")
 
 
-def _build(tmp_path: Path, reject: bool) -> Path:
+def _build(tmp_path: Path, reject: bool, *, reject_commit: bool = False) -> Path:
     compiler = os.environ.get("K5_DESKTOP_ISCC")
     if not compiler:
         pytest.skip("An admitted Inno 6.4.3 compiler is required")
@@ -63,9 +63,10 @@ class Guard {
     }
     if (args.Length == 1) {
       foreach (string operation in new[] {
-          "legacy-check", "stop", "prepare", "seal", "install", "start" }) {
+          "upgrade-repair", "legacy-check", "upgrade-begin", "seal",
+          "install", "start", "upgrade-commit" }) {
         if (args[0] == "--installation-service-" + operation) {
-          Observe(operation); return 0;
+          Observe(operation); return operation == "upgrade-commit" ? COMMIT_RESULT : 0;
         }
       }
     }
@@ -80,6 +81,7 @@ class Guard {
 """.replace("INSTALL_ROOT", json.dumps(str(tmp_path / "installed")))
         .replace("CONTROL_JOURNAL", json.dumps(str(tmp_path / "control-observed.txt")))
         .replace("FINAL_RESULT", "1" if reject else "0")
+        .replace("COMMIT_RESULT", "1" if reject_commit else "0")
     )
     launcher = payload / "K5Vision.exe"
     subprocess.run(
@@ -181,14 +183,65 @@ def test_actual_installer_completion_after_final_guard_result(tmp_path, reject, 
         assert (installed / "extraction-observed").is_file()
         assert (installed / "final-observed").is_file()
         observed = (tmp_path / "control-observed.txt").read_text().splitlines()
-        assert observed[:6] == ["legacy-check", "stop", "prepare", "extraction", "seal", "final"]
+        assert observed[:6] == [
+            "upgrade-repair",
+            "legacy-check",
+            "upgrade-begin",
+            "extraction",
+            "seal",
+            "final",
+        ]
         if reject:
             assert not (installed / "launch-observed").exists()
-            assert observed == ["legacy-check", "stop", "prepare", "extraction", "seal", "final"]
+            assert observed == [
+                "upgrade-repair",
+                "legacy-check",
+                "upgrade-begin",
+                "extraction",
+                "seal",
+                "final",
+            ]
         else:
-            assert observed[6:8] == ["install", "start"]
+            assert observed[6:9] == ["install", "start", "upgrade-commit"]
     finally:
         # Kill only this fixture's descendants if a failed assertion left them.
+        if process.poll() is None:
+            import psutil
+
+            root = psutil.Process(process.pid)
+            for child in root.children(recursive=True):
+                child.kill()
+            process.kill()
+            process.wait(timeout=10)
+
+
+@pytest.mark.parametrize("silent", [False, True])
+def test_actual_installer_commit_rejection_cannot_report_success(tmp_path, silent):
+    """Healthy start alone cannot override a rejected durable update commit."""
+    setup = _build(tmp_path, False, reject_commit=True)
+    installed = tmp_path / "installed"
+    arguments = [str(setup), "/SP-", "/SUPPRESSMSGBOXES", "/NORESTART", "/DIR=" + str(installed)]
+    if silent:
+        arguments.append("/VERYSILENT")
+    process = subprocess.Popen(arguments, stdin=subprocess.DEVNULL)
+    try:
+        if not silent:
+            _gui_completion(process, True)
+        assert process.wait(timeout=90) == 1
+        observed = (tmp_path / "control-observed.txt").read_text().splitlines()
+        assert observed == [
+            "upgrade-repair",
+            "legacy-check",
+            "upgrade-begin",
+            "extraction",
+            "seal",
+            "final",
+            "install",
+            "start",
+            "upgrade-commit",
+        ]
+        assert not (installed / "launch-observed").exists()
+    finally:
         if process.poll() is None:
             import psutil
 

@@ -9,7 +9,7 @@ from fastapi import Depends, FastAPI, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
 
 from k5vision.domain.users import UserRole
-from k5vision.operator_time_admin import TimeAdministrationError, normalize_servers
+from k5vision.operator_time_admin import TimeAdministrationError, local_time_servers
 from k5vision.user_admin_api import _UserRateLimiter
 
 _PREFIX = "/api/v1/operator"
@@ -24,7 +24,7 @@ class _HostConfiguration(BaseModel):
     @field_validator("ntp_servers")
     @classmethod
     def servers(cls, value):
-        return normalize_servers(value, allow_empty=True)
+        return local_time_servers(value, allow_empty=True)
 
 
 class _ManagementCredentials(BaseModel):
@@ -49,7 +49,7 @@ class _CameraConfiguration(_ManagementCredentials):
     @field_validator("ntp_servers")
     @classmethod
     def servers(cls, value):
-        return normalize_servers(value, allow_empty=True)
+        return local_time_servers(value, allow_empty=True)
 
 
 class _HostSynchronize(BaseModel):
@@ -104,6 +104,8 @@ def install_operator_time_admin_api(
                 "camera_time_unsupported",
                 "camera_time_auth_failed",
                 "time_elevation_cancelled",
+                "time_local_reference_required",
+                "time_policy_managed",
             }
             else 503
         )

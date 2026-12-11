@@ -32,6 +32,7 @@ from k5vision.operator_onvif import (
     _text,
 )
 from k5vision.operator_product_service import _private_configuration, _private_directory
+from k5vision.operator_time_probe import local_reference_server
 
 _SERVER = re.compile(
     r"(?=.{1,253}\Z)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\.?\Z"
@@ -42,6 +43,9 @@ _CODES = frozenset(
         "time_unsupported",
         "time_busy",
         "time_ntp_unreachable",
+        "time_local_reference_required",
+        "time_configuration_restore_failed",
+        "time_policy_managed",
         "time_elevation_cancelled",
         "time_operation_failed",
         "time_operation_timeout",
@@ -133,6 +137,42 @@ def unavailable_reference() -> dict:
     }
 
 
+def local_time_servers(values: object, *, allow_empty: bool = False) -> list[str]:
+    """Validate active peers separately from truthful existing-configuration reads."""
+    result = [
+        local_reference_server(server)
+        for server in normalize_servers(values, allow_empty=allow_empty)
+    ]
+    if len(set(result)) != len(result):
+        raise ValueError("Duplicate local NTP server")
+    return result
+
+
+def _windows_time_sources(registry) -> tuple[object, object, bool]:
+    """Read policy overrides per value without changing centrally managed settings."""
+
+    def read(path):
+        result = {}
+        try:
+            with registry.OpenKey(registry.HKEY_LOCAL_MACHINE, path) as key:
+                for name in ("Type", "NtpServer"):
+                    try:
+                        result[name] = registry.QueryValueEx(key, name)[0]
+                    except FileNotFoundError:
+                        pass
+        except FileNotFoundError:
+            pass
+        return result
+
+    local = read(r"SYSTEM\CurrentControlSet\Services\W32Time\Parameters")
+    policy = read(r"SOFTWARE\Policies\Microsoft\W32Time\Parameters")
+    return (
+        policy.get("Type", local.get("Type")),
+        policy.get("NtpServer", local.get("NtpServer")),
+        bool(policy),
+    )
+
+
 def windows_configuration() -> dict:
     if os.name != "nt":
         return {
@@ -141,17 +181,21 @@ def windows_configuration() -> dict:
             "service_running": False,
             "mode": "unknown",
             "ntp_servers": [],
+            "policy_managed": False,
         }
+    policy_managed = False
     try:
         import winreg
 
-        with winreg.OpenKey(
-            winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Services\W32Time\Parameters"
-        ) as key:
-            mode = winreg.QueryValueEx(key, "Type")[0]
-            raw = winreg.QueryValueEx(key, "NtpServer")[0]
-        servers = normalize_servers(
-            [entry.split(",", 1)[0] for entry in raw.split()], allow_empty=True
+        mode, raw, policy_managed = _windows_time_sources(winreg)
+        if not isinstance(mode, str) or (mode != "NT5DS" and not isinstance(raw, str)):
+            raise ValueError
+        servers = (
+            []
+            if mode == "NT5DS"
+            else normalize_servers(
+                [entry.split(",", 1)[0] for entry in (raw or "").split()], allow_empty=True
+            )
         )
         advapi = ctypes.WinDLL("advapi32", use_last_error=True)
         advapi.OpenSCManagerW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_uint32]
@@ -184,6 +228,7 @@ def windows_configuration() -> dict:
             # not the selected domain-controller source and must not be used
             # to certify that source's offset.
             "ntp_servers": servers if mode == "NTP" else [],
+            "policy_managed": policy_managed,
         }
     except Exception:
         return {
@@ -192,6 +237,7 @@ def windows_configuration() -> dict:
             "service_running": False,
             "mode": "unknown",
             "ntp_servers": [],
+            "policy_managed": policy_managed,
         }
 
 
@@ -201,8 +247,8 @@ def measure_reference(server: str) -> dict:
 
     process = job = None
     try:
+        server = local_reference_server(server)
         job = _WindowsJob() if os.name == "nt" else None
-        server = normalize_servers([server])[0]
         process = subprocess.Popen(
             [sys.executable, "-B", "-m", "k5vision.operator_time_probe"],
             stdin=subprocess.PIPE,
@@ -441,10 +487,27 @@ class WindowsTimeAdministrator:
             raise TimeAdministrationError("time_unavailable")
         host = dict(self._read())
         host["reference"] = unavailable_reference()
-        if reference and host["mode"] == "manual" and host["ntp_servers"]:
-            host["reference"] = self._measure(host["ntp_servers"][0])
+        host["reference_requirement"] = "local_reference_required"
+        reference_ready = host["mode"] == "domain"
+        if host["mode"] == "domain":
+            host["reference_requirement"] = "domain_reference_not_measured"
+        elif host["mode"] == "manual":
+            try:
+                servers = local_time_servers(host["ntp_servers"])
+            except ValueError:
+                pass
+            else:
+                reference_ready = True
+                host["reference_requirement"] = "local_reference_unavailable"
+                if reference:
+                    host["reference"] = self._measure(servers[0])
+                    if host["reference"]["status"] == "measured":
+                        host["reference_requirement"] = None
         capable = os.name == "nt" and self.executable.is_file()
-        capabilities = {"configure_ntp": capable, "resynchronize": capable}
+        capabilities = {
+            "configure_ntp": capable and host.get("policy_managed") is not True,
+            "resynchronize": capable and reference_ready,
+        }
         if capable:
             from k5vision.service_setup import is_recorder_account
 
@@ -465,9 +528,20 @@ class WindowsTimeAdministrator:
             raise TimeAdministrationError("time_unsupported")
         if operation not in {"configure", "resync"} or mode not in {"manual", "domain"}:
             raise ValueError("Time operation refused")
-        servers = normalize_servers(
-            ntp_servers or [], allow_empty=mode == "domain" or operation == "resync"
-        )
+        try:
+            servers = local_time_servers(
+                ntp_servers or [], allow_empty=mode == "domain" or operation == "resync"
+            )
+            if operation == "configure" and self._read().get("policy_managed") is True:
+                raise TimeAdministrationError("time_policy_managed")
+            if operation == "resync":
+                current = self._read()
+                if current["mode"] != "domain":
+                    if current["mode"] != "manual":
+                        raise ValueError
+                    local_time_servers(current["ntp_servers"])
+        except (KeyError, TypeError, ValueError):
+            raise TimeAdministrationError("time_local_reference_required") from None
         try:
             root = _private_directory(self.profile / "time-admin")
             nonce = secrets.token_hex(16)
@@ -527,6 +601,9 @@ class WindowsTimeAdministrator:
                     "operation_failed",
                     "timeout",
                     "ntp_unreachable",
+                    "local_reference_required",
+                    "configuration_restore_failed",
+                    "policy_managed",
                 }
             ):
                 raise ValueError
@@ -536,6 +613,12 @@ class WindowsTimeAdministrator:
                     if result["code"] == "timeout"
                     else "time_ntp_unreachable"
                     if result["code"] == "ntp_unreachable"
+                    else "time_local_reference_required"
+                    if result["code"] == "local_reference_required"
+                    else "time_configuration_restore_failed"
+                    if result["code"] == "configuration_restore_failed"
+                    else "time_policy_managed"
+                    if result["code"] == "policy_managed"
                     else "time_operation_failed"
                 )
             status = self.status()
@@ -686,7 +769,7 @@ def _camera_operation(source, action: str, payload: dict, timeout: float):
         f"<tds:TimeZone><tt:TZ>{escape(timezone)}</tt:TZ></tds:TimeZone>" if timezone else ""
     )
     if action == "configure":
-        servers = normalize_servers(payload["ntp_servers"], allow_empty=payload["from_dhcp"])
+        servers = local_time_servers(payload["ntp_servers"], allow_empty=payload["from_dhcp"])
         manual = ""
         for server in servers:
             try:

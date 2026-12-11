@@ -98,18 +98,29 @@ def test_host_time_controls_are_graphical_api_actions_with_current_admin_and_rea
     configured = value.client.patch(
         _PREFIX + "/admin/time",
         headers=value.headers,
-        json={"mode": "manual", "ntp_servers": ["TIME.Example."]},
+        json={"mode": "manual", "ntp_servers": ["192.168.10.10"]},
     )
     assert configured.status_code == 200
     assert value.state.calls[-1] == (
         "configure",
-        {"mode": "manual", "ntp_servers": ["time.example"]},
+        {"mode": "manual", "ntp_servers": ["192.168.10.10"]},
     )
     synchronized = value.client.post(
         _PREFIX + "/admin/time/synchronize", headers=value.headers, json={}
     )
     assert synchronized.status_code == 200 and synchronized.json()["operation"]["verified"] is False
     assert value.state.calls[-1] == ("resync", {})
+
+
+@pytest.mark.parametrize(
+    "server", ["8.8.8.8", "time.windows.com", "ntp.lan", "2001:4860:4860::8888"]
+)
+@pytest.mark.parametrize("camera", [False, True])
+def test_public_or_dns_time_peer_cannot_reach_host_or_camera_mutation(time_api, server, camera):
+    path = _PREFIX + "/cameras/" + time_api.camera + "/time" if camera else _PREFIX + "/admin/time"
+    body = {"ntp_servers": [server], **({"from_dhcp": False} if camera else {"mode": "manual"})}
+    response = time_api.client.patch(path, headers=time_api.headers, json=body)
+    assert response.status_code == 422 and time_api.state.calls == []
 
 
 @pytest.mark.parametrize(
@@ -123,7 +134,7 @@ def test_host_time_controls_are_graphical_api_actions_with_current_admin_and_rea
 def test_non_administrators_and_cross_origin_requests_cannot_trigger_uac(time_api, headers):
     value = time_api
     for method, path, payload in [
-        ("patch", "/admin/time", {"mode": "manual", "ntp_servers": ["time.example"]}),
+        ("patch", "/admin/time", {"mode": "manual", "ntp_servers": ["192.168.10.10"]}),
         ("post", "/admin/time/synchronize", {}),
         ("patch", f"/cameras/{value.camera}/time", {"from_dhcp": True}),
         ("post", f"/cameras/{value.camera}/time/synchronize", {"mode": "host"}),
@@ -138,8 +149,8 @@ def test_non_administrators_and_cross_origin_requests_cannot_trigger_uac(time_ap
     [
         {"mode": "manual", "ntp_servers": []},
         {"mode": "manual", "ntp_servers": ["server /config"]},
-        {"mode": "manual", "ntp_servers": ["time.example"], "command": "private-value"},
-        {"mode": "unrestricted", "ntp_servers": ["time.example"]},
+        {"mode": "manual", "ntp_servers": ["192.168.10.10"], "command": "private-value"},
+        {"mode": "unrestricted", "ntp_servers": ["192.168.10.10"]},
     ],
 )
 def test_invalid_host_time_configuration_cannot_reach_native_helper(time_api, payload):
@@ -155,12 +166,12 @@ def test_camera_ntp_and_explicit_host_copy_are_separate_actions(time_api):
     url = _PREFIX + f"/cameras/{value.camera}/time"
     assert value.client.get(url, headers=value.headers).status_code == 200
     configured = value.client.patch(
-        url, headers=value.headers, json={"from_dhcp": False, "ntp_servers": ["time.example"]}
+        url, headers=value.headers, json={"from_dhcp": False, "ntp_servers": ["192.168.10.10"]}
     )
     assert configured.status_code == 200
     assert value.state.calls[-1] == (
         "configure",
-        {"from_dhcp": False, "ntp_servers": ["time.example"]},
+        {"from_dhcp": False, "ntp_servers": ["192.168.10.10"]},
     )
     copied = value.client.post(url + "/synchronize", headers=value.headers, json={"mode": "host"})
     assert copied.status_code == 200 and value.state.calls[-1] == ("synchronize", {})
@@ -196,7 +207,7 @@ def test_revocation_during_host_operation_does_not_return_admin_result(time_api,
         value.client.get(url, headers=value.headers)
         if action == "read"
         else value.client.patch(
-            url, headers=value.headers, json={"mode": "manual", "ntp_servers": ["time.example"]}
+            url, headers=value.headers, json={"mode": "manual", "ntp_servers": ["192.168.10.10"]}
         )
         if action == "configure"
         else value.client.post(url + "/synchronize", headers=value.headers, json={})
@@ -227,12 +238,12 @@ def test_ephemeral_management_credentials_reach_only_selected_camera_operation(t
     response = value.client.patch(
         url,
         headers=value.headers,
-        json={**credentials, "from_dhcp": False, "ntp_servers": ["time.example"]},
+        json={**credentials, "from_dhcp": False, "ntp_servers": ["192.168.10.10"]},
     )
     assert response.status_code == 200
     assert value.state.calls[-1] == (
         "configure",
-        {**credentials, "from_dhcp": False, "ntp_servers": ["time.example"]},
+        {**credentials, "from_dhcp": False, "ntp_servers": ["192.168.10.10"]},
     )
     response = value.client.post(
         url + "/synchronize", headers=value.headers, json={**credentials, "mode": "host"}

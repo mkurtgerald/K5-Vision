@@ -17,11 +17,14 @@ SOURCES = (
     "K5Vision.cs",
     "K5RecorderHost.cs",
     "K5ServiceInstallation.cs",
+    "K5UpgradeTransaction.cs",
+    "K5UpgradeRecoveryTask.cs",
     "K5VisionClient.cs",
 )
 REFERENCES = (
     "System.dll",
     "System.Core.dll",
+    "Microsoft.CSharp.dll",
     "System.Drawing.dll",
     "System.Windows.Forms.dll",
     "System.Web.Extensions.dll",

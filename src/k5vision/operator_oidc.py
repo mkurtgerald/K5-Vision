@@ -1,8 +1,9 @@
 """OIDC authorization-code/PKCE adapter for explicitly linked local accounts.
 
 The maintained PyJWT/cryptography implementation verifies RS256. Endpoint URLs
-come from the configured issuer's verified discovery document, without request
-redirects; OIDC permits that trusted document to name other endpoint origins.
+come from the configured local issuer's verified discovery document, without
+request redirects. Every contacted or browser-facing provider endpoint uses a
+numeric LAN address, so federation needs no public provider, DNS or HTTP proxy.
 No external claim creates a user or changes K5 authority. Access and identity
 tokens are transient and never enter browser URLs or durable storage.
 """
@@ -24,7 +25,7 @@ import time
 from dataclasses import dataclass
 from urllib.error import HTTPError
 from urllib.parse import quote, urlencode, urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 from uuid import UUID, uuid4
 
 from k5vision.operator_identity_security import AccountSecurityError
@@ -32,13 +33,27 @@ from k5vision.operator_identity_security import AccountSecurityError
 _MAX_JSON = 1024 * 1024
 _MAX_PENDING = 256
 _HTTP_REQUEST_SECONDS = 15.0
+_LOCAL_V4 = tuple(
+    ipaddress.ip_network(network)
+    for network in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "127.0.0.0/8")
+)
+_LOCAL_V6 = (ipaddress.ip_network("fc00::/7"), ipaddress.ip_network("::1/128"))
 
 
 class OIDCError(RuntimeError):
     """Finite federation failure, without endpoint, code or token disclosure."""
 
 
-def _url(value: str, *, endpoint=False) -> str:
+def _local_address(address) -> bool:
+    if address is None:
+        return False
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        address = address.ipv4_mapped
+    networks = _LOCAL_V4 if isinstance(address, ipaddress.IPv4Address) else _LOCAL_V6
+    return any(address in network for network in networks)
+
+
+def _url(value: str, *, endpoint=False, require_local=True) -> str:
     if type(value) is not str or len(value) > 2048 or value.strip() != value:
         raise ValueError("Invalid identity provider URL")
     if not value.isascii() or any(ord(c) < 33 for c in value) or "\\" in value:
@@ -64,7 +79,17 @@ def _url(value: str, *, endpoint=False) -> str:
         raise ValueError("Invalid identity provider URL")
     if "%" in parsed.netloc or (not endpoint and "%" in parsed.path):
         raise ValueError("Invalid identity provider URL")
+    if require_local and not _local_address(address):
+        raise ValueError("Identity provider requires a numeric LAN or loopback address")
     return value
+
+
+def _offline_compatible(value: str) -> bool:
+    try:
+        _url(value)
+        return True
+    except ValueError:
+        return False
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -100,7 +125,7 @@ def _fetch_json_in_process(
         if form is not None:
             request.add_header("Content-Type", "application/x-www-form-urlencoded")
         deadline = time.monotonic() + 12
-        with build_opener(_NoRedirect()).open(request, timeout=5) as response:
+        with build_opener(ProxyHandler({}), _NoRedirect()).open(request, timeout=5) as response:
             if response.status != 200:
                 raise ValueError
             data = bytearray()
@@ -207,7 +232,9 @@ class OIDCStore:
             row = connection.execute("SELECT * FROM oidc_provider WHERE id=1").fetchone()
             if row is None:
                 return {"configured": False, "enabled": False, "display_name": "Single sign-on"}
-            _url(row[3])
+            # Older sites may retain a cloud issuer. Preserve its encrypted
+            # settings and links without allowing any request to that issuer.
+            _url(row[3], require_local=False)
             if (
                 row[1] not in (0, 1)
                 or not re.fullmatch("[a-f0-9]{32}", row[7])
@@ -227,6 +254,7 @@ class OIDCStore:
                 "issuer": row[3],
                 "client_id": row[4],
                 "has_client_secret": bool(secret),
+                "offline_compatible": _offline_compatible(row[3]),
                 "groups_claim": row[6],
                 "revision": row[7],
             }
@@ -246,7 +274,10 @@ class OIDCStore:
         groups_claim: str = "groups",
         client_secret: str | None = None,
     ) -> dict:
-        _url(issuer)
+        # This store also restores historical configurations during migration.
+        # New enabled settings are admitted by the API; every network entry
+        # point independently enforces the local-only URL policy.
+        _url(issuer, require_local=False)
         if (
             type(enabled) is not bool
             or not 1 <= len(display_name) <= 80
@@ -296,7 +327,7 @@ class OIDCStore:
             values = []
             for row in rows:
                 UUID(row[0]), UUID(row[3])
-                _url(row[1])
+                _url(row[1], require_local=False)
                 if not 1 <= len(row[2]) <= 256 or not re.fullmatch("[a-f0-9]{32}", row[5]):
                     raise ValueError
                 values.append(
@@ -408,6 +439,7 @@ class OIDCService:
                     del values[key]
 
     def _metadata(self, config):
+        _url(config["issuer"])
         value = self._fetch(config["issuer"].rstrip("/") + "/.well-known/openid-configuration")
         if (
             value.get("issuer") != config["issuer"]

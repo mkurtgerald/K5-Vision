@@ -6,11 +6,13 @@ import ast
 import importlib.util
 import io
 import json
+import os
+import socket
 import sys
 import tarfile
 from hashlib import sha256
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from zipfile import ZipFile
 
 import pytest
@@ -24,6 +26,228 @@ def builder() -> ModuleType:
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+@pytest.fixture(autouse=True)
+def local_store(builder, tmp_path_factory, monkeypatch):
+    root = tmp_path_factory.mktemp("offline-build-inputs")
+    monkeypatch.setattr(builder, "_DEPENDENCY_ROOT", root)
+    monkeypatch.delenv("K5_DONOR_TOOL_ROOT", raising=False)
+    return root
+
+
+def _store_input(builder, identity, raw, algorithm="sha256"):
+    path = builder.dependency_root() / algorithm / identity[algorithm]
+    path.parent.mkdir(exist_ok=True)
+    path.write_bytes(raw)
+    return path
+
+
+def test_runtime_requirements_match_the_exact_local_wheel_inventory(builder):
+    donors = json.loads(builder.DONORS.read_bytes())
+    builder.admit_runtime_requirements(
+        builder.ROOT / "windows/desktop/runtime-requirements.txt", donors["wheels"]
+    )
+
+
+@pytest.mark.parametrize(
+    "directive",
+    [
+        "sample @ https://unavailable.invalid/sample.whl",
+        "--find-links https://unavailable.invalid/",
+        "--index-url https://unavailable.invalid/",
+        "-r other-requirements.txt",
+    ],
+)
+def test_runtime_requirements_refuse_pip_network_or_include_directives(
+    builder, tmp_path, directive
+):
+    requirements = tmp_path / "requirements.txt"
+    requirements.write_text(directive + "\n")
+    with pytest.raises(ValueError, match="unadmitted directive"):
+        builder.admit_runtime_requirements(requirements, [])
+
+
+def test_local_dependency_succeeds_when_upstream_is_unavailable(builder, tmp_path, monkeypatch):
+    raw = b"exact admitted local input"
+    pin = {
+        "bytes": len(raw),
+        "sha256": sha256(raw).hexdigest(),
+        "url": "https://unavailable.invalid/donor.zip",
+    }
+    _store_input(builder, pin, raw)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("Local dependency acquisition attempted a network connection")
+
+    monkeypatch.setattr(socket.socket, "connect", forbidden)
+    target = tmp_path / "copied.zip"
+    builder.download(pin, target)
+    assert target.read_bytes() == raw
+    assert pin["url"] == "https://unavailable.invalid/donor.zip"
+
+
+@pytest.mark.parametrize("damage", ["missing", "changed", "truncated", "oversized"])
+def test_local_dependency_refuses_damage_without_network_fallback(
+    builder, tmp_path, monkeypatch, damage
+):
+    raw = b"immutable local input"
+    pin = {"bytes": len(raw), "sha256": sha256(raw).hexdigest(), "url": "https://fixture.invalid"}
+    source = _store_input(builder, pin, raw)
+    if damage == "missing":
+        source.unlink()
+    else:
+        source.write_bytes(
+            {"changed": b"IMMutable local input", "truncated": raw[:-1], "oversized": raw + b"X"}[
+                damage
+            ]
+        )
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("A missing or damaged input attempted a network fallback")
+
+    monkeypatch.setattr(socket.socket, "connect", forbidden)
+    destination = tmp_path / "refused.zip"
+    with pytest.raises(ValueError, match="Offline dependency|content identity mismatch"):
+        builder.download(pin, destination)
+    assert not destination.exists()
+
+
+def test_missing_store_never_creates_destination(builder, tmp_path, monkeypatch):
+    monkeypatch.setattr(builder, "_DEPENDENCY_ROOT", None)
+    monkeypatch.delenv("K5_OFFLINE_DEPENDENCY_ROOT", raising=False)
+    with pytest.raises(ValueError, match="store required"):
+        builder.download({"bytes": 3, "sha256": sha256(b"abc").hexdigest()}, tmp_path / "out")
+    assert not (tmp_path / "out").exists()
+
+
+def test_explicit_environment_store_is_admitted(builder, tmp_path, monkeypatch, local_store):
+    raw = b"locally provisioned bytes"
+    pin = {"bytes": len(raw), "sha256": sha256(raw).hexdigest()}
+    _store_input(builder, pin, raw)
+    monkeypatch.setattr(builder, "_DEPENDENCY_ROOT", None)
+    monkeypatch.setenv("K5_OFFLINE_DEPENDENCY_ROOT", str(local_store))
+    builder.download(pin, tmp_path / "out")
+    assert (tmp_path / "out").read_bytes() == raw
+
+
+def test_offline_pip_ignores_remote_environment_and_configuration(builder, monkeypatch):
+    remote = "https://private-index.invalid/supplied-secret"
+    monkeypatch.setenv("PIP_FIND_LINKS", remote)
+    monkeypatch.setenv("PIP_INDEX_URL", remote)
+    monkeypatch.setenv("PIP_EXTRA_INDEX_URL", remote)
+    monkeypatch.setenv("PIP_CONFIG_FILE", "private-pip.ini")
+    calls = []
+
+    def execute(arguments, **options):
+        calls.append((arguments, options))
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(builder.subprocess, "run", execute)
+    command = [sys.executable, "-m", "pip", "install", "--no-index", "--no-deps", "local.whl"]
+    builder.run(command)
+    assert len(calls) == 1 and calls[0][0] == command
+    environment = calls[0][1]["env"]
+    assert {key: value for key, value in environment.items() if key.startswith("PIP_")} == {
+        "PIP_CONFIG_FILE": os.devnull,
+        "PIP_DISABLE_PIP_VERSION_CHECK": "1",
+        "PIP_NO_INDEX": "1",
+    }
+    assert os.environ["PIP_FIND_LINKS"] == remote
+    assert os.environ["PIP_CONFIG_FILE"] == "private-pip.ini"
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["install", "--no-deps", "local.whl"],
+        ["install", "--no-index", "local.whl"],
+        ["wheel", ".", "--no-index", "--no-deps"],
+    ],
+)
+def test_offline_pip_refuses_resolver_or_build_isolation_network_paths(
+    builder, monkeypatch, arguments
+):
+    def forbidden(*args, **kwargs):
+        pytest.fail("An online-capable pip command started")
+
+    monkeypatch.setattr(builder.subprocess, "run", forbidden)
+    with pytest.raises(ValueError, match="Offline"):
+        builder.run([sys.executable, "-m", "pip", *arguments])
+
+
+@pytest.mark.parametrize("damage", ["missing", "changed"])
+def test_build_refuses_missing_local_inputs_before_output_exists(
+    builder, tmp_path, monkeypatch, local_store, damage
+):
+    raw = b"pinned embedded runtime"
+    pin = {"bytes": len(raw), "sha256": sha256(raw).hexdigest()}
+    if damage == "changed":
+        _store_input(builder, pin, b"unadmitted embedded runtime")
+    donor_file = tmp_path / "donors.json"
+    donor_file.write_text(json.dumps({"python": pin}))
+    monkeypatch.setattr(builder, "DONORS", donor_file)
+    monkeypatch.setattr(builder.sys, "platform", "win32")
+    monkeypatch.setattr(builder.sys, "version_info", (3, 12, 10))
+    monkeypatch.setattr(
+        builder, "local_build_backend", lambda: {"pip": "25.3", "hatchling": "1.29"}
+    )
+    args = SimpleNamespace(
+        output=tmp_path / "payload-output",
+        head_sha="a" * 40,
+        dependency_root=local_store,
+        python_archive=None,
+    )
+    with pytest.raises(ValueError, match="Offline dependency|content identity mismatch"):
+        builder.build(args)
+    assert not args.output.exists()
+
+
+def test_local_backend_is_imported_without_build_isolation(builder, monkeypatch):
+    versions = {"pip": "25.3", "hatchling": "1.29.0"}
+    imported = []
+    monkeypatch.setattr(builder.metadata, "version", versions.__getitem__)
+    monkeypatch.setattr(builder, "import_module", lambda name: imported.append(name))
+    assert builder.local_build_backend() == versions
+    assert imported == ["hatchling.build"]
+
+
+def test_missing_local_backend_fails_without_downloading(builder, monkeypatch):
+    def absent(name):
+        raise builder.metadata.PackageNotFoundError(name)
+
+    monkeypatch.setattr(builder.metadata, "version", absent)
+    with pytest.raises(ValueError, match="Local offline build backend"):
+        builder.local_build_backend()
+
+
+def test_portable_input_inventory_is_available_without_store_or_network(builder, monkeypatch):
+    monkeypatch.setattr(builder, "_DEPENDENCY_ROOT", None)
+    monkeypatch.delenv("K5_OFFLINE_DEPENDENCY_ROOT", raising=False)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("Inventory declaration attempted to open an upstream connection")
+
+    monkeypatch.setattr(socket.socket, "connect", forbidden)
+    rows = builder.required_store_inputs()
+    donors = json.loads(builder.DONORS.read_bytes())
+    declarations = {(row["algorithm"], row["digest"]): row["bytes"] for row in rows}
+    assert len(declarations) == len(rows)
+    for pin in (
+        donors["python"],
+        donors["winsw"],
+        *donors["wheels"],
+        *donors["decoder"]["sources"],
+        *donors["identity_crypto"]["sources"],
+    ):
+        assert declarations["sha256", pin["sha256"]] == pin["bytes"]
+    model = json.loads(builder.PERSON_MANIFEST.read_bytes())
+    for pin in model["artifacts"]:
+        assert declarations["sha384", pin["sha384"]] == pin["bytes"]
+    for name in ("mediamtx", "caddy"):
+        pin = builder.worker_archive_identity(name)
+        assert declarations["sha256", pin["sha256"]] == pin["bytes"]
+    assert all(Path(row["filename"]).name == row["filename"] for row in rows)
 
 
 def test_native_worker_archive_reuses_only_verified_ci_donor(builder, tmp_path, monkeypatch):
@@ -143,6 +367,11 @@ def test_actual_combined_embedded_smoke_script_is_valid_python(builder):
     # The same sealed worker must accept non-native aspect ratio input and
     # resize transient pixels without changing recorded-person detection.
     assert "detector.infer(bytes(544*306*4),544,306,544*4,0)==()" in assembled
+    assert (
+        assembled.index("person=load_installed_person_configuration({})")
+        < assembled.index("configure_local_person_telemetry();")
+        < assembled.index("import openvino,re;")
+    )
 
 
 def test_embedded_decoder_child_probe_uses_real_worker_with_no_camera_media(builder):
@@ -204,7 +433,7 @@ def _identity_crypto_material(builder, tmp_path, monkeypatch):
             }
         ],
     }
-    monkeypatch.setattr(builder, "urlopen", lambda *_args, **_kwargs: io.BytesIO(source_bytes))
+    _store_input(builder, pin["sources"][0], source_bytes)
     return payload, pin, native, notice
 
 
@@ -273,7 +502,7 @@ def test_source_download_rejects_archive_metadata_changes_even_when_source_match
         "bytes": len(archives[0]),
         "sha256": sha256(archives[0]).hexdigest(),
     }
-    monkeypatch.setattr(builder, "urlopen", lambda *_args, **_kwargs: io.BytesIO(archives[1]))
+    _store_input(builder, identity, archives[1])
     with pytest.raises(ValueError, match="Donor (content identity mismatch|size exceeded)"):
         builder.download(identity, tmp_path / "source.tar.gz")
 
@@ -405,7 +634,7 @@ def test_onvif_notice_accepts_complete_windows_text_and_refuses_changed_terms(bu
 
 
 def _person_manifest(builder, tmp_path, monkeypatch):
-    """Small deterministic donor files exercise the real download admission."""
+    """Small deterministic local files exercise the real model admission."""
     from hashlib import sha384
 
     documents = {"person.xml": b"<reviewed-model/>", "person.bin": b"reviewed weights"}
@@ -431,11 +660,8 @@ def _person_manifest(builder, tmp_path, monkeypatch):
     monkeypatch.setattr(builder, "PERSON_MANIFEST", path)
     monkeypatch.setattr(builder, "PERSON_MANIFEST_SHA256", sha256(path.read_bytes()).hexdigest())
 
-    def response(url, *, timeout):
-        assert timeout == 180
-        return io.BytesIO(documents[url.rsplit("/", 1)[1]])
-
-    monkeypatch.setattr(builder, "urlopen", response)
+    for artifact in artifacts:
+        _store_input(builder, artifact, documents[Path(artifact["relative_path"]).name], "sha384")
     return documents, path
 
 
@@ -472,13 +698,19 @@ def test_installed_model_accepts_complete_crlf_manifest_with_canonical_pin(
 def test_installed_model_refuses_changed_incomplete_or_oversized_download(
     builder, tmp_path, monkeypatch, damage
 ):
-    documents, _ = _person_manifest(builder, tmp_path, monkeypatch)
+    documents, manifest_path = _person_manifest(builder, tmp_path, monkeypatch)
     original = documents["person.bin"]
     documents["person.bin"] = {
         "changed": b"changed! weights",
         "truncated": original[:-1],
         "oversized": original + b"overflow",
     }[damage]
+    artifact = next(
+        row
+        for row in json.loads(manifest_path.read_bytes())["artifacts"]
+        if row["relative_path"].endswith("person.bin")
+    )
+    _store_input(builder, artifact, documents["person.bin"], "sha384")
     with pytest.raises(ValueError, match="Person model artifact (identity mismatch|size exceeded)"):
         builder.provision_person_model(tmp_path / "payload")
 
@@ -631,7 +863,7 @@ def test_native_worker_bundle_admits_official_archive_executable_and_license(
         "sha256": sha256(zipped_bytes).hexdigest(),
     }
     monkeypatch.setattr(builder, "worker_download", lambda supplied, name: pin)
-    monkeypatch.setattr(builder, "urlopen", lambda url, timeout: io.BytesIO(zipped_bytes))
+    _store_input(builder, pin, zipped_bytes)
     payload = tmp_path / "payload"
     payload.mkdir()
     result = builder.bundle_worker(payload, source, "mediamtx")
@@ -661,7 +893,7 @@ def test_native_worker_bundle_refuses_changed_upstream_license(builder, tmp_path
         "sha256": sha256(zipped_bytes).hexdigest(),
     }
     monkeypatch.setattr(builder, "worker_download", lambda supplied, name: pin)
-    monkeypatch.setattr(builder, "urlopen", lambda url, timeout: io.BytesIO(zipped_bytes))
+    _store_input(builder, pin, zipped_bytes)
     payload = tmp_path / "payload"
     payload.mkdir()
     with pytest.raises(ValueError, match="Worker archive member identity mismatch"):
@@ -757,7 +989,7 @@ def test_derivative_worker_seals_exact_supplemental_notices(
         ],
     }
     monkeypatch.setattr(builder, "worker_download", lambda supplied, name: identity)
-    monkeypatch.setattr(builder, "urlopen", lambda url, timeout: io.BytesIO(raw))
+    _store_input(builder, identity, raw)
     payload = tmp_path / "payload"
     payload.mkdir()
     if changed:
@@ -794,7 +1026,7 @@ def test_worker_notice_inventory_refuses_unsafe_member_path(builder, tmp_path, m
         "retained_files": [{"path": member, "bytes": 6, "sha256": sha256(b"notice").hexdigest()}],
     }
     monkeypatch.setattr(builder, "worker_download", lambda supplied, name: identity)
-    monkeypatch.setattr(builder, "urlopen", lambda url, timeout: io.BytesIO(raw))
+    _store_input(builder, identity, raw)
     payload = tmp_path / "payload"
     payload.mkdir()
     with pytest.raises(ValueError, match="Worker retained notice identity invalid"):

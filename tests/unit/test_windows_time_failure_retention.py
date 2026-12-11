@@ -5,7 +5,9 @@ from __future__ import annotations
 import ctypes
 import importlib.util
 import json
+import secrets
 import shutil
+import socket
 import sys
 import threading
 import xml.etree.ElementTree as ET
@@ -27,6 +29,75 @@ def native_time():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def test_owned_local_reference_answers_real_sntp_without_certifying_absolute_utc(native_time):
+    from k5vision.operator_time_probe import measure
+
+    reference = native_time._LoopbackNtpReference(port=0)
+    with reference:
+        observed = measure(native_time._NTP_ADDRESS, port=reference.port)
+        assert observed["status"] == "measured" and observed["sync_verified"] is True
+        assert observed["authenticated"] is False and abs(observed["offset_seconds"]) < 0.1
+    note = reference.evidence()
+    assert note == {
+        "schema_version": 1,
+        "scope": "loopback_sntp_protocol_fixture",
+        "host_clock_derived": True,
+        "independent_utc_reference": False,
+        "started": True,
+        "requests": 1,
+        "replies": 1,
+        "cleanup_complete": True,
+    }
+
+
+def test_owned_local_reference_preserves_each_request_nonce(native_time):
+    with native_time._LoopbackNtpReference(port=0) as reference:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
+            client.settimeout(1)
+            for _ in range(2):
+                nonce = secrets.token_bytes(8)
+                client.sendto(
+                    b"\x23" + bytes(39) + nonce, (native_time._NTP_ADDRESS, reference.port)
+                )
+                raw, peer = client.recvfrom(513)
+                assert peer == (native_time._NTP_ADDRESS, reference.port)
+                assert len(raw) == 48 and raw[24:32] == nonce
+                assert raw[0] & 7 == 4 and raw[1] == 2
+    assert reference.evidence()["replies"] == 2
+
+
+@pytest.mark.parametrize("datagram", [b"short", bytes(48), b"\x24" + bytes(47), bytes(513)])
+def test_owned_local_reference_ignores_malformed_or_nonclient_datagrams(native_time, datagram):
+    with native_time._LoopbackNtpReference(port=0) as reference:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
+            client.settimeout(0.1)
+            client.sendto(datagram, (native_time._NTP_ADDRESS, reference.port))
+            with pytest.raises(socket.timeout):
+                client.recvfrom(513)
+    assert reference.evidence()["requests"] == reference.evidence()["replies"] == 0
+
+
+def test_owned_local_reference_never_shares_an_existing_endpoint(native_time):
+    with native_time._LoopbackNtpReference(port=0) as original:
+        duplicate = native_time._LoopbackNtpReference(port=original.port)
+        with pytest.raises(OSError):
+            duplicate.start()
+        duplicate.close()
+        assert duplicate.evidence()["cleanup_complete"] is True
+        assert original.evidence()["started"] is True
+
+
+def test_owned_local_reference_closes_during_an_unrelated_primary_failure(native_time):
+    reference = native_time._LoopbackNtpReference(port=0)
+    failure = ValueError("primary failure")
+    with pytest.raises(ValueError) as caught:
+        with reference:
+            raise failure
+    assert caught.value is failure and reference.evidence()["cleanup_complete"] is True
+    with pytest.raises(RuntimeError, match="cannot restart"):
+        reference.start()
 
 
 @pytest.fixture
@@ -77,7 +148,7 @@ def test_actual_http_failure_survives_emitted_property_with_native_facts_and_no_
         "status": "available",
         "mode": "manual",
         "service_running": True,
-        "ntp_servers": ["time.cloudflare.com"],
+        "ntp_servers": [native_time._NTP_ADDRESS],
         "private_path": _PRIVATE,
     }
     process = {
@@ -199,6 +270,31 @@ def test_known_api_validation_code_survives_existing_exception_code_normalizatio
         "api_code": "time_invalid_request",
         "detail_kind": "recognized",
     }
+
+
+@pytest.mark.parametrize(
+    ("code", "status"),
+    [
+        ("time_local_reference_required", 422),
+        ("time_configuration_restore_failed", 503),
+        ("time_policy_managed", 422),
+    ],
+)
+def test_time_policy_or_restore_refusal_remains_explicit_without_private_source(
+    native_time, endpoint, code, status
+):
+    client, settings = endpoint
+    settings["status"] = status
+    settings["body"] = {"detail": code, "private": _PRIVATE}
+    with pytest.raises(native_time.TimeAdministrationError) as raised:
+        native_time._time_request(client, "configure")
+    assert raised.value.code == code
+    assert raised.value._k5_time_failure_http["api_code"] == code
+    assert native_time._failure_error(raised.value) == {
+        "exception_type": "TimeAdministrationError",
+        "code": code,
+    }
+    assert _PRIVATE not in json.dumps(raised.value._k5_time_failure_http)
 
 
 def test_successful_time_request_keeps_its_existing_response_contract(native_time, endpoint):

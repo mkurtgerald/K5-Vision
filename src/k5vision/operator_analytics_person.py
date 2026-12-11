@@ -20,6 +20,7 @@ from pathlib import Path
 
 from k5vision.analytics_config import _local_path, _unique_object
 from k5vision.analytics_runtime import OwnedAnalyticsProvider, _AnalyticsSession, _protected_future
+from k5vision.operator_person_telemetry import configure_local_person_telemetry
 
 PERSON_CONFIG_ENV = "K5_OPERATOR_PERSON_CONFIG"
 PERSON_PROVIDER = "openvino-omz-person-view-v1"
@@ -191,6 +192,7 @@ class _PersonDetector:
             raise ValueError("Person CPU thread setting was refused")
         if type(fixed_view_input) is not bool:
             raise ValueError("Person view input mode was refused")
+        configure_local_person_telemetry()
         _cap_windows_native_cpu_isa()
         import numpy as np
         import openvino as ov

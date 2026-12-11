@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import builtins
 import hashlib
 import json
 import platform
@@ -218,6 +219,7 @@ def test_person_detector_reads_and_compiles_with_one_admitted_openvino_core(
     """Cold native view compilation must reuse the core and admit FP32 only."""
     config, _manifest, _files = admitted
     calls = []
+    monkeypatch.setattr(module, "configure_local_person_telemetry", lambda: calls.append("policy"))
 
     class Model:
         inputs = (object(),)
@@ -314,7 +316,7 @@ def test_person_detector_reads_and_compiles_with_one_admitted_openvino_core(
             module._PersonDetector(
                 config, inference_threads=inference_threads, fixed_view_input=fixed_view_input
             )
-    assert calls == ["core", "read", "compile"]
+    assert calls == ["policy", "core", "read", "compile"]
     assert ("set_spatial_dynamic_shape" in preprocessing) is not fixed_view_input
     assert ("resize" in preprocessing) is not fixed_view_input
 
@@ -331,6 +333,46 @@ def test_person_detector_refuses_untyped_input_mode(admitted, mode):
     config, _manifest, _files = admitted
     with pytest.raises(ValueError, match="Person view input mode was refused"):
         module._PersonDetector(config, fixed_view_input=mode)
+
+
+def test_shared_person_detector_rejects_invalid_model_before_usage_policy(admitted, monkeypatch):
+    config, _manifest, _files = admitted
+    (config.artifact_root / "person.bin").write_bytes(b"unadmitted")
+
+    def forbidden():
+        pytest.fail("Invalid model reached the usage policy or native initialization")
+
+    monkeypatch.setattr(module, "configure_local_person_telemetry", forbidden)
+    monkeypatch.setattr(module, "_cap_windows_native_cpu_isa", forbidden)
+    with pytest.raises(module.OperatorPersonConfigurationError, match="admission failed"):
+        module._PersonDetector(config)
+
+
+def test_shared_person_policy_failure_prevents_every_native_import(admitted, monkeypatch):
+    config, _manifest, _files = admitted
+    stages = []
+    validate = module.validate_person_runtime
+    original_import = builtins.__import__
+
+    def admitted_model(value):
+        validate(value)
+        stages.append("admitted")
+
+    def refused_policy():
+        stages.append("policy")
+        raise RuntimeError("Local person usage policy is unavailable")
+
+    def guarded_import(name, *args, **kwargs):
+        if name.split(".", 1)[0] in {"numpy", "openvino"}:
+            pytest.fail("Native inference imported after the usage policy was refused")
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(module, "validate_person_runtime", admitted_model)
+    monkeypatch.setattr(module, "configure_local_person_telemetry", refused_policy)
+    monkeypatch.setattr(builtins, "__import__", guarded_import)
+    with pytest.raises(RuntimeError, match="^Local person usage policy is unavailable$"):
+        module._PersonDetector(config)
+    assert stages == ["admitted", "policy"]
 
 
 def test_model_byte_read_rejects_same_content_replaced_inode(admitted, monkeypatch):
@@ -464,6 +506,9 @@ def person_cpu_native(admitted, monkeypatch):
     config, _manifest, files = admitted
     events = []
     options = []
+    monkeypatch.setattr(
+        module, "configure_local_person_telemetry", lambda: events.append(("policy",))
+    )
 
     class ElementType:
         def __init__(self, name):

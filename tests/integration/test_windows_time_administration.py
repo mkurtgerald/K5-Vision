@@ -9,7 +9,9 @@ import math
 import os
 import secrets
 import shutil
+import socket
 import stat
+import struct
 import subprocess
 import sys
 import threading
@@ -27,6 +29,7 @@ from k5vision import identity_state
 from k5vision.operator_product_service import _private_configuration, _private_directory
 from k5vision.operator_time_admin import (
     TimeAdministrationError,
+    measure_reference,
     windows_configuration,
     windows_issuing_process,
 )
@@ -43,6 +46,124 @@ _ENABLED = (
 pytestmark = pytest.mark.skipif(
     not _ENABLED, reason="Native source configuration requires its disposable Windows gate"
 )
+_NTP_ADDRESS = "127.0.0.1"
+
+
+def _ntp_stamp(value):
+    seconds, fraction = divmod(value + 2_208_988_800, 1)
+    return struct.pack("!II", int(seconds) % 2**32, int(fraction * 2**32))
+
+
+class _LoopbackNtpReference:
+    """Owned protocol fixture; host-derived timestamps never certify absolute UTC.
+
+    W32Time also needs UDP 123. No reuse/share option is enabled here. The
+    native journey closes this fixture before starting that service; its
+    synthetic host-derived reference is a separate protocol observation.
+    """
+
+    def __init__(self, *, port=123):
+        if type(port) is not int or not 0 <= port <= 65535:
+            raise ValueError("Local NTP fixture port refused")
+        self.port = port
+        self._wire = self._thread = None
+        self._stop = threading.Event()
+        self._lock = threading.Lock()
+        self._requests = self._replies = 0
+        self._failed = False
+        self._started = False
+        self._closed = False
+
+    def start(self):
+        if self._started or self._closed:
+            raise RuntimeError("Local NTP fixture cannot restart")
+        wire = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            if os.name == "nt":
+                wire.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            wire.bind((_NTP_ADDRESS, self.port))
+            wire.settimeout(0.1)
+            self.port = wire.getsockname()[1]
+            self._wire = wire
+            self._thread = threading.Thread(
+                target=self._serve, name="k5-owned-loopback-ntp", daemon=True
+            )
+            self._started = True
+            self._thread.start()
+        except BaseException:
+            wire.close()
+            self._wire = None
+            raise
+        return self
+
+    def _serve(self):
+        try:
+            while not self._stop.is_set():
+                try:
+                    request, peer = self._wire.recvfrom(513)
+                except TimeoutError:
+                    continue
+                except OSError:
+                    if self._stop.is_set():
+                        return
+                    raise
+                if (
+                    peer[0] != _NTP_ADDRESS
+                    or len(request) != 48
+                    or request[0] & 7 != 3
+                    or (request[0] >> 3) & 7 not in (3, 4)
+                ):
+                    continue
+                received = time.time()
+                response = bytearray(48)
+                response[0], response[1], response[2], response[3] = (4 << 3) | 4, 2, 4, 236
+                response[12:16] = b"TEST"
+                response[16:24] = _ntp_stamp(received)
+                response[24:32] = request[40:48]
+                response[32:40] = _ntp_stamp(received)
+                response[40:48] = _ntp_stamp(time.time())
+                with self._lock:
+                    self._requests = min(1_000_000, self._requests + 1)
+                self._wire.sendto(response, peer)
+                with self._lock:
+                    self._replies = min(1_000_000, self._replies + 1)
+        except BaseException:
+            with self._lock:
+                self._failed = True
+
+    def close(self):
+        self._stop.set()
+        if self._wire is not None:
+            self._wire.close()
+        if self._thread is not None:
+            self._thread.join(timeout=2)
+        self._closed = self._thread is None or not self._thread.is_alive()
+        if not self._closed or self._failed:
+            raise RuntimeError("Local NTP fixture cleanup failed")
+
+    def evidence(self):
+        with self._lock:
+            return {
+                "schema_version": 1,
+                "scope": "loopback_sntp_protocol_fixture",
+                "host_clock_derived": True,
+                "independent_utc_reference": False,
+                "started": self._started,
+                "requests": self._requests,
+                "replies": self._replies,
+                "cleanup_complete": self._closed and not self._failed,
+            }
+
+    def __enter__(self):
+        return self.start()
+
+    def __exit__(self, kind, error, traceback):
+        try:
+            self.close()
+        except BaseException:
+            if kind is None:
+                raise
+        return False
 
 
 def _stage_private_payload(source, parent, *, supervisor_sha, manifest_sha):
@@ -142,7 +263,7 @@ def _helper(
         "nonce": nonce,
         "operation": operation,
         "mode": "manual",
-        "ntp_servers": ["time.cloudflare.com"],
+        "ntp_servers": [_NTP_ADDRESS],
         **(windows_issuing_process() if owner is None else owner),
     }
     _private_configuration(request, json.dumps(body))
@@ -271,6 +392,9 @@ _FAILURE_CODES = {
     "time_unsupported",
     "time_busy",
     "time_ntp_unreachable",
+    "time_local_reference_required",
+    "time_configuration_restore_failed",
+    "time_policy_managed",
     "time_elevation_cancelled",
     "time_operation_failed",
     "time_operation_timeout",
@@ -335,7 +459,7 @@ def _failure_host(value):
         if type(value.get("service_running")) is bool
         else None,
         "server_count": min(len(servers), 5) if type(servers) is list else None,
-        "matches_requested_peer": servers == ["time.cloudflare.com"],
+        "matches_requested_peer": servers == [_NTP_ADDRESS],
     }
 
 
@@ -476,7 +600,7 @@ def _time_request(client, operation):
     """Keep the existing API request open while a human-visible native approval runs."""
     configure = operation == "configure"
     route = "/api/v1/operator/admin/time" + ("" if configure else "/synchronize")
-    payload = {"mode": "manual", "ntp_servers": ["time.cloudflare.com"]} if configure else {}
+    payload = {"mode": "manual", "ntp_servers": [_NTP_ADDRESS]} if configure else {}
     request = Request(
         client.origin + route,
         data=json.dumps(payload).encode(),
@@ -878,7 +1002,8 @@ def test_native_windows_time_configuration_readback_and_resync_with_restoration(
     guard_path = parent / "time-restoration.json"
     api, runtime = desktop._Windows(), desktop._helpers("test_operator_product_runtime")
     cohort = desktop._Cohort(api)
-    app = form = primary_error = guard = original_host = None
+    app = form = primary_error = guard = original_host = local_ntp = None
+    local_probe_window_passed = local_probe_window_closed = False
     time_ownership = []
     failure_observations = []
     proof = {
@@ -995,6 +1120,18 @@ def test_native_windows_time_configuration_readback_and_resync_with_restoration(
                 native_dead_owner_rejected=True,
                 native_reused_pid_rejected=True,
             )
+            # The protocol comparison is a separate owned window. Native
+            # W32Time also reserves UDP 123, so release our endpoint before
+            # any action starts/configures/resynchronizes that service.
+            assert windows_configuration()["service_running"] is False
+            with _LoopbackNtpReference() as local_ntp:
+                comparison = measure_reference(_NTP_ADDRESS)
+                assert comparison["status"] == "measured"
+                assert comparison["sync_verified"] is True
+                assert comparison["authenticated"] is False
+            local_probe_window_passed = True
+            assert local_ntp.evidence()["cleanup_complete"] is True
+            local_probe_window_closed = True
             configured = _approve_time(
                 client,
                 "configure",
@@ -1009,9 +1146,9 @@ def test_native_windows_time_configuration_readback_and_resync_with_restoration(
                 failure_observations=failure_observations,
             )
             assert configured["host"]["mode"] == "manual"
-            assert configured["host"]["ntp_servers"] == ["time.cloudflare.com"]
+            assert configured["host"]["ntp_servers"] == [_NTP_ADDRESS]
             assert configured["host"]["service_running"] is True
-            assert windows_configuration()["ntp_servers"] == ["time.cloudflare.com"]
+            assert windows_configuration()["ntp_servers"] == [_NTP_ADDRESS]
             assert windows_configuration()["mode"] == "manual"
             proof["native_configuration_readback"] = True
             proof["native_live_owner_bound"] = True
@@ -1121,8 +1258,26 @@ def test_native_windows_time_configuration_readback_and_resync_with_restoration(
                 )
                 assert result.returncode == 0, "Native time fixture uninstall failed"
 
+        def close_local_ntp():
+            if local_ntp is not None:
+                try:
+                    local_ntp.close()
+                finally:
+                    record_testsuite_property(
+                        "k5_local_ntp_fixture",
+                        json.dumps(
+                            {
+                                **local_ntp.evidence(),
+                                "local_probe_window_passed": local_probe_window_passed,
+                                "closed_before_native_operations": local_probe_window_closed,
+                            },
+                            sort_keys=True,
+                        ),
+                    )
+
         _cleanup_fixture(
             (
+                ("local_ntp", close_local_ntp),
                 ("client", stop_client),
                 ("cohort", finish_cohort),
                 ("uninstall", uninstall),

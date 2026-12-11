@@ -2023,6 +2023,32 @@ def _cohort_diagnostic(cohort):
     return counts
 
 
+def _idle_sleep_projection(data):
+    """Retain finite request observations, never infer that sleep is prevented."""
+    result = {}
+    states = {
+        "idle_sleep_request": {
+            "unknown", "not_requested", "requested", "unavailable", "released",
+        },
+        "idle_sleep_resume_notifications": {
+            "unknown", "requested", "unavailable", "stopping", "released",
+        },
+    }
+    for key, allowed in states.items():
+        value = data.get(key)
+        if type(value) is str and value in allowed:
+            result[key] = value
+    for key in ("idle_sleep_error", "idle_sleep_resume_error"):
+        value = data.get(key)
+        if type(value) is int and -(2**31) <= value <= 2**31 - 1:
+            result[key] = value
+    for key in ("idle_sleep_resume_count", "idle_sleep_generation"):
+        value = data.get(key)
+        if type(value) is int and 0 <= value <= 1_000_000:
+            result[key] = value
+    return result
+
+
 def _desktop_probe(api, form):
     """Admit only finite, source-free fields from the app's diagnostic textbox."""
     try:
@@ -2066,6 +2092,7 @@ def _desktop_probe(api, form):
     for key, maximum in (("browser_attempts", 1000), ("browser_native_error", 65535)):
         if type(data.get(key)) is int and 0 <= data[key] <= maximum:
             result[key] = data[key]
+    result.update(_idle_sleep_projection(data))
     return result
 
 

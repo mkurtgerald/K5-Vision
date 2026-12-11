@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import runpy
 from pathlib import Path
 
@@ -10,14 +11,22 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 PROBE = runpy.run_path(str(ROOT / "scripts/probe_windows_clock_storage_pins.py"))
-CLOCK = (ROOT / PROBE["CLOCK"]).read_text(encoding="utf-8")
-STORAGE = (ROOT / PROBE["STORAGE"]).read_text(encoding="utf-8")
-OLD_CLOCK = CLOCK.replace(
-    "CreateFile(ancestor, 1, 3, IntPtr.Zero,", "CreateFile(ancestor, 0, 3, IntPtr.Zero,"
+LIVE_CLOCK = (ROOT / PROBE["CLOCK"]).read_text(encoding="utf-8")
+LIVE_STORAGE = (ROOT / PROBE["STORAGE"]).read_text(encoding="utf-8")
+BASELINE = json.loads(
+    (ROOT / "tests/fixtures/windows_clock_storage_pin_baseline.json").read_text(encoding="utf-8")
 )
-OLD_STORAGE = STORAGE.replace(
-    "str(directory), 1, 3, None, 3, 0x02000000 | 0x00200000, None",
+assert BASELINE["baseline_commit"] == PROBE["BASELINE"]
+OLD_CLOCK = BASELINE["files"][PROBE["CLOCK"]]
+OLD_STORAGE = BASELINE["files"][PROBE["STORAGE"]]
+# Preserve the immutable historical comparison. Later product changes must not
+# become a fabricated historical source by reversing their current access bit.
+CLOCK = OLD_CLOCK.replace(
+    "CreateFile(ancestor, 0, 3, IntPtr.Zero,", "CreateFile(ancestor, 1, 3, IntPtr.Zero,"
+)
+STORAGE = OLD_STORAGE.replace(
     "str(directory), 0, 3, None, 3, 0x02000000 | 0x00200000, None",
+    "str(directory), 1, 3, None, 3, 0x02000000 | 0x00200000, None",
 )
 
 
@@ -43,6 +52,20 @@ def test_actual_two_source_calls_and_native_declarations_bind_causal_probe():
     assert binding["generated_csharp_sha256"] == hashlib.sha256(generated.encode()).hexdigest()
     compile(old_ast, "<actual_old_storage_open>", "exec")
     compile(current_ast, "<actual_current_storage_open>", "exec")
+
+
+def test_current_pin_selections_match_the_historical_corrected_source():
+    historical = PROBE["extract_clock"](CLOCK)
+    live = PROBE["extract_clock"](LIVE_CLOCK)
+    assert live[:3] == historical[:3]
+    for key in ("native_declarations_sha256", "acquire_sha256", "call_sha256"):
+        assert live[3][key] == historical[3][key]
+
+    historical_storage = PROBE["extract_storage"](STORAGE)
+    live_storage = PROBE["extract_storage"](LIVE_STORAGE)
+    assert live_storage[1] == historical_storage[1] == 1
+    for key in ("native_declarations_sha256", "pin_function_sha256", "call_sha256"):
+        assert live_storage[2][key] == historical_storage[2][key]
 
 
 @pytest.mark.parametrize(

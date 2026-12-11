@@ -14,6 +14,9 @@
     storage_directory_refused: "That recording directory cannot be used safely. Choose a private local directory.", storage_unavailable: "Recording storage settings are unavailable.",
     time_unavailable: "Time administration is unavailable.", time_unsupported: "This time action is not supported on this recorder.", time_busy: "Another time operation is running. Wait, then refresh.",
     time_ntp_unreachable: "The configured time reference could not be reached. Synchronization has not been verified.",
+    time_local_reference_required: "Choose an approved local NTP IP address or Windows domain time before synchronizing. Public servers and DNS names are unavailable in offline operation.",
+    time_policy_managed: "Windows policy controls this time source. Ask the domain or Windows administrator to configure an approved local source; K5 does not override that policy.",
+    time_configuration_restore_failed: "Windows could not fully restore its previous time settings after a failed operation. Refresh time health and review the configured local or domain source.",
     time_elevation_cancelled: "The Windows administrator prompt was cancelled. No successful change is claimed.", time_operation_failed: "Windows could not complete this time operation. Refresh its status before retrying.",
     camera_time_unsupported: "This camera does not support the requested ONVIF time action.", camera_time_invalid_response: "The camera did not return a valid time response.",
     camera_time_unreachable: "The camera time service could not be reached.", camera_time_auth_failed: "The camera account was rejected. Reconnect the camera to update its account.",
@@ -162,7 +165,7 @@
     health(timePanel, "time-host-health");
     const hostForm = element("form", "", { id: "time-host-form" }), hostGrid = element("div", "", { className: "settings-grid" });
     const timeMode = field(hostGrid, "time-host-mode", "Windows Time source", { type: "select" }); options(timeMode, [["manual", "Configured NTP servers"], ["domain", "Windows domain hierarchy"]]);
-    field(hostGrid, "time-host-servers", "NTP servers", { maxlength: "1024", placeholder: "time.example.org", help: "Separate server names with commas. Windows may request administrator approval." });
+    field(hostGrid, "time-host-servers", "Local NTP IP addresses", { maxlength: "1024", placeholder: "192.168.1.10", help: "Use approved LAN IP addresses, separated by commas, or choose Windows domain hierarchy. Windows may request administrator approval." });
     hostForm.append(hostGrid, element("p", "Keep the K5 Vision desktop app open. After choosing Save or Synchronize, select Approve time change in that app and accept the Windows permission prompt.", { id: "time-host-approval", className: "field-help", hidden: "" })); actions(hostForm, element("button", "Save Windows Time configuration", { id: "time-save-host", type: "submit", className: "button secondary", disabled: "" }), button("time-sync-host", "Synchronize Windows Time", () => syncHost(), true), button("time-refresh", "Refresh time health", () => loadTime())); timePanel.append(hostForm);
     const cameraPart = element("div", "", { className: "settings-divider" }); cameraPart.append(element("h3", "Camera time · ONVIF"));
     const cameraSelect = field(cameraPart, "time-camera", "Camera", { type: "select" }); cameraSelect.addEventListener("change", () => { cameraSelectionLost = false; camera = null; $("time-confirm-camera").checked = false; void loadCameraTime(); });
@@ -174,7 +177,7 @@
 
     const cameraForm = element("form", "", { id: "time-camera-form" }), cameraGrid = element("div", "", { className: "settings-grid" });
     const dhcp = field(cameraGrid, "time-camera-dhcp", "Camera NTP servers", { type: "select" }); options(dhcp, [["true", "Obtain from DHCP"], ["false", "Use configured NTP servers"]]);
-    field(cameraGrid, "time-camera-servers", "Camera NTP server names or addresses", { maxlength: "1024", help: "Saving NTP settings requests the camera's NTP mode; it does not establish absolute UTC accuracy." }); cameraForm.append(cameraGrid);
+    field(cameraGrid, "time-camera-servers", "Camera local NTP IP addresses", { maxlength: "1024", help: "Use approved LAN IP addresses. For DHCP, configure a local NTP source on your network. Saving requests NTP mode; UTC accuracy remains unverified." }); cameraForm.append(cameraGrid);
     actions(cameraForm, element("button", "Save camera NTP settings", { id: "time-save-camera", type: "submit", className: "button secondary", disabled: "" })); cameraPart.append(cameraForm);
     const confirm = element("label", "", { className: "settings-check" }); const checkbox = element("input", "", { id: "time-confirm-camera", type: "checkbox" }); checkbox.addEventListener("change", () => updateDisabled("time")); confirm.append(checkbox, element("span", "Set this camera's UTC directly from the recorder. This changes camera time and verifies relative offset only; the recorder must have an accurate clock.")); cameraPart.append(confirm); actions(cameraPart, button("time-sync-camera", "Set camera UTC to recorder UTC", () => syncCamera())); timePanel.append(cameraPart);
     function renderHost(data) {
@@ -182,7 +185,9 @@
       $("time-host-approval").hidden = data.capabilities.requires_interactive_approval !== true;
       const h = data.host, ref = h.reference || {}, offset = Number.isFinite(ref.offset_seconds) ? `${ref.offset_seconds.toFixed(3)} seconds` : "unavailable";
       $("time-host-mode").value = ["manual", "domain"].includes(h.mode) ? h.mode : "manual"; $("time-host-servers").value = Array.isArray(h.ntp_servers) ? h.ntp_servers.join(", ") : "";
-      $("time-host-health").textContent = `Windows Time service: ${h.service_running === true ? "running" : h.service_running === false ? "stopped" : "unavailable"}\nReference status: ${ref.status || "unavailable"} · Measured offset: ${offset}\nReference measurement: ${ref.sync_verified === true ? "within the verification limit" : "not verified"}${ref.measured_at ? ` · ${timestamp(ref.measured_at)}` : ""}`;
+      const requirement = { local_reference_required: "Configure an approved local NTP IP address or Windows domain time. Existing Windows settings are shown without contacting public references.", local_reference_unavailable: "The configured local time reference has not been verified. Check the local NTP service and refresh.", domain_reference_not_measured: "Windows domain time is selected. Its independent UTC accuracy has not been measured." }[h.reference_requirement] || "";
+      const sourcePolicy = h.policy_managed === true ? "Windows policy manages this time source. Ask your domain or Windows administrator to change it; K5 preserves policy settings." : "";
+      $("time-host-health").textContent = `Windows Time service: ${h.service_running === true ? "running" : h.service_running === false ? "stopped" : "unavailable"}\nReference status: ${ref.status || "unavailable"} · Measured offset: ${offset}\nReference measurement: ${ref.sync_verified === true ? "within the verification limit" : "not verified"}${ref.measured_at ? ` · ${timestamp(ref.measured_at)}` : ""}` + (requirement ? `\n${requirement}` : "") + (sourcePolicy ? `\n${sourcePolicy}` : "");
       updateDisabled("time");
     }
     function renderCameraTime(data) {
@@ -295,7 +300,7 @@
     field(ssoPanel, "sso-callback-uri", "Redirect URI to register with your identity provider", { readonly: "", help: "Register this exact local callback URI in the identity-provider application." });
     const ssoForm = element("form", "", { id: "sso-provider-form", autocomplete: "off" }), ssoGrid = element("div", "", { className: "settings-grid" });
     field(ssoGrid, "sso-display-name", "Organization sign-in name", { required: "", maxlength: "80", placeholder: "Your organization" });
-    field(ssoGrid, "sso-issuer", "OpenID Connect issuer", { type: "url", required: "", maxlength: "2048", placeholder: "https://identity.example.org" });
+    field(ssoGrid, "sso-issuer", "OpenID Connect issuer", { type: "url", required: "", maxlength: "2048", placeholder: "https://192.168.1.20", help: "Use an HTTPS numeric LAN IP for an on-premises identity provider. Cloud providers and DNS hostnames are unavailable offline; HTTP is allowed only for loopback." });
     field(ssoGrid, "sso-client-id", "Client ID", { required: "", maxlength: "256" });
     field(ssoGrid, "sso-client-secret", "Client secret · optional", { type: "password", maxlength: "2048", autocomplete: "new-password", help: "Write-only. Leave blank to preserve a configured secret." });
     field(ssoGrid, "sso-groups-claim", "Groups claim", { value: "groups", maxlength: "64", required: "" });
@@ -318,7 +323,7 @@
     function renderSsoProvider(d) {
       if (typeof d?.configured !== "boolean" || typeof d.enabled !== "boolean") throw new Error("Invalid SSO provider response");
       const redirect = d.redirect_uri || ssoProvider?.redirect_uri || ""; ssoProvider = { ...d, redirect_uri: redirect }; $("sso-callback-uri").value = redirect; $("sso-display-name").value = d.display_name || ""; $("sso-issuer").value = d.issuer || ""; $("sso-client-id").value = d.client_id || ""; $("sso-groups-claim").value = d.groups_claim || "groups"; $("sso-enabled").checked = d.enabled; $("sso-client-secret").value = ""; $("sso-clear-secret").checked = false;
-      $("sso-health").textContent = `${d.configured ? "Identity provider configured" : "No identity provider configured"} · ${d.enabled ? "Enabled" : "Disabled"}\nClient secret: ${d.has_client_secret ? "configured" : "not configured"}. A saved configuration is not a completed provider verification.`;
+      $("sso-health").textContent = `${d.configured ? "Identity provider configured" : "No identity provider configured"} · ${d.enabled ? "Enabled" : "Disabled"}\nClient secret: ${d.has_client_secret ? "configured" : "not configured"}. A saved configuration is not a completed provider verification.` + (d.configured && d.offline_compatible === false ? "\nConfigure a local identity provider for offline SSO. Local account sign-in and MFA remain available." : "");
     }
     function renderSsoUsers(d, append = false) {
       if (!Array.isArray(d?.users) || typeof d.has_more !== "boolean") throw new Error("Invalid account response");

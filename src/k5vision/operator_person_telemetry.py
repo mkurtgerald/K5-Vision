@@ -1,4 +1,4 @@
-"""Explicit local-inference usage policy for isolated person workers only."""
+"""Explicit no-usage-reporting policy for all K5 local inference runtimes."""
 
 from __future__ import annotations
 
@@ -7,19 +7,30 @@ import importlib.metadata
 import importlib.util
 import stat
 import sys
+import threading
 from pathlib import Path
 
 _STUB_SHA256 = "c42d35599321c6cbec9357dbd5d178cb0c21b22aacc9f77b31dd96589a228bb4"
 _selected = None
+_selection_lock = threading.Lock()
 
 
 def configure_local_person_telemetry() -> None:
     """Select the donor's unchanged no-usage class, retaining its real package.
 
-    Call only in a fresh isolated worker after its validated model grant. This
-    is K5's local-inference policy, not a vendor environment setting. The stock
-    OpenVINO class performs no usage reporting or platform-version discovery.
+    Call after model/runtime admission and before the first OpenVINO import in
+    each K5 process, including optional in-process inference. Repeated calls
+    preserve the admitted package and class identities. This is K5's local
+    inference policy, not a vendor environment setting. The unchanged donor
+    class performs no usage reporting or platform-version discovery.
     """
+    # Shared in-process views can initialize concurrently. Publish one complete
+    # package/class selection before another constructor checks its identity.
+    with _selection_lock:
+        _configure_local_person_telemetry()
+
+
+def _configure_local_person_telemetry() -> None:
     global _selected
     try:
         if _selected is not None:

@@ -19,8 +19,8 @@ import subprocess
 import sys
 import tarfile
 from email.parser import Parser
+from importlib import import_module, metadata
 from pathlib import Path, PurePosixPath
-from urllib.request import urlopen
 from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -33,6 +33,7 @@ PERSON_MANIFEST = ROOT / "src/k5vision/data/operator-person-model-manifest.json"
 PERSON_MANIFEST_SHA256 = "b15ac68ec04b1fa9b1c95b320e2694469b8e764049fac544d6986a940f1fd794"
 PERSON_MODEL_ROOT = "runtime/Lib/site-packages/k5vision/data/person-models"
 _BUILD_PHASE = "initialization"
+_DEPENDENCY_ROOT: Path | None = None
 OPERATOR_WEB_ASSETS = (
     "index.html",
     "app.css",
@@ -77,6 +78,7 @@ _BUILD_PHASES = frozenset(
         "onvif_notice",
         "identity_crypto_material",
         "dependency_inventory",
+        "sealed_bytecode",
         "embedded_runtime_execution",
         "payload_manifest",
     }
@@ -209,19 +211,62 @@ def admit(path: Path, identity: dict[str, object]) -> None:
         raise ValueError("Donor content identity mismatch")
 
 
-def download(identity: dict[str, object], destination: Path) -> None:
-    expected = int(identity["bytes"])
-    url = str(identity["url"])
-    if not url.startswith("https://") or expected <= 0:
-        raise ValueError("Donor download identity invalid")
-    with urlopen(url, timeout=180) as response, destination.open("xb") as stream:
+def dependency_root() -> Path:
+    """Use an explicit local input store; absence never authorizes a download."""
+    value = _DEPENDENCY_ROOT or os.environ.get("K5_OFFLINE_DEPENDENCY_ROOT")
+    if value is None:
+        raise ValueError("Offline dependency store required")
+    root = Path(value)
+    if not root.is_dir():
+        raise ValueError("Offline dependency store is unavailable")
+    return root
+
+
+def dependency_file(identity: dict[str, object], algorithm: str = "sha256") -> Path:
+    """Admit exact bytes from the content-addressed store without opening URLs."""
+    if algorithm not in {"sha256", "sha384"}:
+        raise ValueError("Offline dependency digest algorithm invalid")
+    expected, checksum = identity.get("bytes"), identity.get(algorithm)
+    length = 64 if algorithm == "sha256" else 96
+    if (
+        type(expected) is not int
+        or expected <= 0
+        or not isinstance(checksum, str)
+        or re.fullmatch(r"[0-9a-f]{" + str(length) + r"}", checksum) is None
+    ):
+        raise ValueError("Offline dependency identity invalid")
+    path = dependency_root() / algorithm / checksum
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("Offline dependency file missing or not ordinary")
+    if path.stat().st_size != expected:
+        raise ValueError("Donor content identity mismatch")
+    with path.open("rb") as stream:
+        actual = hashlib.file_digest(stream, algorithm).hexdigest()
+    if path.stat().st_size != expected or actual != checksum:
+        raise ValueError("Donor content identity mismatch")
+    return path
+
+
+def copy_dependency(
+    identity: dict[str, object], destination: Path, algorithm: str = "sha256"
+) -> None:
+    source = dependency_file(identity, algorithm)
+    with source.open("rb") as existing, destination.open("xb") as target:
         copied = 0
-        while block := response.read(min(1024 * 1024, expected + 1 - copied)):
+        while block := existing.read(min(1024 * 1024, identity["bytes"] + 1 - copied)):
             copied += len(block)
-            if copied > expected:
-                raise ValueError("Donor size exceeded")
-            stream.write(block)
-    admit(destination, identity)
+            if copied > identity["bytes"]:
+                raise ValueError("Donor content identity mismatch")
+            target.write(block)
+    with destination.open("rb") as stream:
+        actual = hashlib.file_digest(stream, algorithm).hexdigest()
+    if destination.stat().st_size != identity["bytes"] or actual != identity[algorithm]:
+        raise ValueError("Donor content identity mismatch")
+
+
+def download(identity: dict[str, object], destination: Path) -> None:
+    """Compatibility name for verified local copying; this function never downloads."""
+    copy_dependency(identity, destination)
 
 
 def provision_recorder_service(payload: Path, identity: dict[str, object]) -> dict[str, object]:
@@ -295,7 +340,27 @@ def extract_python(archive: Path, runtime: Path) -> None:
 
 
 def run(arguments: list[str]) -> None:
-    completed = subprocess.run(arguments, cwd=ROOT, check=False)
+    options = {}
+    if arguments[1:3] == ["-m", "pip"]:
+        if "--no-index" not in arguments or "--no-deps" not in arguments:
+            raise ValueError("Offline pip invocation requires no-index and no-deps")
+        if arguments[3:4] == ["wheel"] and "--no-build-isolation" not in arguments:
+            raise ValueError("Offline wheel build requires the local backend")
+        environment = {
+            key: value for key, value in os.environ.items() if not key.upper().startswith("PIP_")
+        }
+        # PIP_FIND_LINKS and global/user configuration can otherwise introduce
+        # remote locations even with --no-index. Disable all pip configuration
+        # and version checks in this child, without changing the caller's state.
+        environment.update(
+            {
+                "PIP_CONFIG_FILE": os.devnull,
+                "PIP_DISABLE_PIP_VERSION_CHECK": "1",
+                "PIP_NO_INDEX": "1",
+            }
+        )
+        options["env"] = environment
+    completed = subprocess.run(arguments, cwd=ROOT, check=False, **options)
     if completed.returncode:
         # Only the fixed build phase and integer native exit status are safe
         # to expose. Never emit command arguments, paths or donor URLs.
@@ -408,7 +473,10 @@ def inventory_wheels(wheels: Path, pins: list[dict[str, object]]) -> list[dict[s
     return inventory
 
 
-def worker_download(source: Path, name: str) -> dict[str, object]:
+def worker_archive_identity(name: str) -> dict[str, object]:
+    """Read the pinned worker archive identity without requiring acquired bytes."""
+    if name not in {"mediamtx", "caddy"}:
+        raise ValueError("Worker platform identity invalid")
     manifest = json.loads(
         (ROOT / "src/k5vision/data" / f"{name}-donor-manifest.json").read_text(encoding="utf-8")
     )
@@ -416,7 +484,6 @@ def worker_download(source: Path, name: str) -> dict[str, object]:
     if len(artifacts) != 1:
         raise ValueError("Worker platform identity invalid")
     artifact = artifacts[0]
-    admit(source, {"bytes": artifact["executable_bytes"], "sha256": artifact["executable_sha256"]})
     archive_bytes = artifact.get("archive_bytes")
     if archive_bytes is None:
         if name == "mediamtx" and manifest["version"] == "v1.21.2-k5-monotonic1":
@@ -436,6 +503,12 @@ def worker_download(source: Path, name: str) -> dict[str, object]:
         "license_sha256": manifest["license_sha256"],
         "retained_files": artifact.get("retained_files", []),
     }
+
+
+def worker_download(source: Path, name: str) -> dict[str, object]:
+    identity = worker_archive_identity(name)
+    admit(source, {"bytes": identity["executable_bytes"], "sha256": identity["executable_sha256"]})
+    return identity
 
 
 def bundle_worker(payload: Path, source: Path, name: str) -> dict[str, object]:
@@ -539,9 +612,8 @@ def bundle_worker(payload: Path, source: Path, name: str) -> dict[str, object]:
     }
 
 
-def provision_person_model(payload: Path) -> dict[str, object]:
-    """Ship only the reviewed model, with no first-use package/model download."""
-    phase("person_model_manifest")
+def person_model_manifest() -> tuple[bytes, dict]:
+    """Admit the checked-in model manifest independently of input-store contents."""
     raw = PERSON_MANIFEST.read_bytes()
     canonical = raw.replace(b"\r\n", b"\n")
     if hashlib.sha256(canonical).hexdigest() != PERSON_MANIFEST_SHA256 or raw not in (
@@ -552,6 +624,13 @@ def provision_person_model(payload: Path) -> dict[str, object]:
     manifest = json.loads(raw)
     if len(manifest["artifacts"]) != 2:
         raise ValueError("Person model inventory mismatch")
+    return raw, manifest
+
+
+def provision_person_model(payload: Path) -> dict[str, object]:
+    """Ship only locally supplied, reviewed model bytes; never fetch a model."""
+    phase("person_model_manifest")
+    raw, manifest = person_model_manifest()
     root = payload / PERSON_MODEL_ROOT
     entries = []
     for artifact in manifest["artifacts"]:
@@ -572,16 +651,11 @@ def provision_person_model(payload: Path) -> dict[str, object]:
         expected = artifact["bytes"]
         if type(expected) is not int or not 0 < expected < 4 * 1024**2:
             raise ValueError("Person model artifact size refused")
-        copied = 0
-        with (
-            urlopen(artifact["source_url"], timeout=180) as response,
-            destination.open("xb") as stream,
-        ):
-            while block := response.read(min(1024**2, expected + 1 - copied)):
-                copied += len(block)
-                if copied > expected:
-                    raise ValueError("Person model artifact size exceeded")
-                stream.write(block)
+        try:
+            copy_dependency(artifact, destination, "sha384")
+        except ValueError:
+            raise ValueError("Person model artifact identity mismatch") from None
+        copied = destination.stat().st_size
         with destination.open("rb") as stream:
             identity = hashlib.file_digest(stream, "sha384").hexdigest()
         if copied != expected or identity != artifact["sha384"]:
@@ -750,21 +824,223 @@ def write_manifest(payload: Path, head_sha: str, generated: Path) -> str:
     return identity
 
 
+def local_build_backend() -> dict[str, str]:
+    """Require the existing local wheel backend; build isolation cannot fetch it."""
+    try:
+        from packaging.specifiers import SpecifierSet
+
+        versions = {name: metadata.version(name) for name in ("pip", "hatchling")}
+        if not SpecifierSet(">=1.25").contains(versions["hatchling"]):
+            raise ValueError
+        import_module("hatchling.build")
+    except (ImportError, ValueError):
+        raise ValueError("Local offline build backend is unavailable") from None
+    return versions
+
+
+def required_store_inputs() -> list[dict[str, object]]:
+    """Describe the complete portable supply using only checked-in identities.
+
+    Provenance labels are retained metadata, never network locations to open.
+    An explicitly supplied local Python/worker archive may substitute for its
+    store object at build time; the portable bundle includes every default.
+    """
+    donors = json.loads(DONORS.read_text(encoding="utf-8"))
+    _, person = person_model_manifest()
+    sha256_inputs = [
+        donors["python"],
+        *donors["wheels"],
+        *donors["decoder"]["sources"],
+        *donors["identity_crypto"]["sources"],
+        donors["winsw"],
+        worker_archive_identity("mediamtx"),
+        worker_archive_identity("caddy"),
+    ]
+    result = []
+    for algorithm, identities in (("sha256", sha256_inputs), ("sha384", person["artifacts"])):
+        for identity in identities:
+            checksum, size = identity.get(algorithm), identity.get("bytes")
+            length = 64 if algorithm == "sha256" else 96
+            if (
+                not isinstance(checksum, str)
+                or re.fullmatch(r"[0-9a-f]{" + str(length) + r"}", checksum) is None
+                or type(size) is not int
+                or size <= 0
+            ):
+                raise ValueError("Offline dependency declaration invalid")
+            provenance = str(
+                identity.get("url", identity.get("source_url", "windows/desktop/donors.json"))
+            )
+            filename = identity.get("filename")
+            if filename is None:
+                filename = PurePosixPath(
+                    str(identity.get("relative_path", provenance.split("?", 1)[0]))
+                ).name
+            if (
+                not isinstance(filename, str)
+                or PurePosixPath(filename).name != filename
+                or "\\" in filename
+                or ":" in filename
+            ):
+                raise ValueError("Offline dependency filename invalid")
+            result.append(
+                {
+                    "algorithm": algorithm,
+                    "digest": checksum,
+                    "bytes": size,
+                    "filename": filename,
+                    "provenance": provenance,
+                }
+            )
+    return result
+
+
+def admit_runtime_requirements(path: Path, wheels: list[dict]) -> None:
+    """Reject pip URL/include/index directives even when --no-index is supplied."""
+    expected = {
+        (re.sub(r"[-_.]+", "-", item["name"].lower()), item["version"], item["sha256"])
+        for item in wheels
+    }
+    observed = set()
+    pattern = re.compile(
+        r"([A-Za-z0-9][A-Za-z0-9_.-]*)==([A-Za-z0-9][A-Za-z0-9_.+!-]*)"
+        r"\s+--hash=sha256:([0-9a-f]{64})"
+    )
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        match = pattern.fullmatch(line)
+        if match is None:
+            raise ValueError("Offline runtime requirements contain an unadmitted directive")
+        name, version, checksum = match.groups()
+        row = (re.sub(r"[-_.]+", "-", name.lower()), version, checksum)
+        if row in observed:
+            raise ValueError("Offline runtime requirements contain duplicates")
+        observed.add(row)
+    if observed != expected or len(expected) != len(wheels):
+        raise ValueError("Offline runtime requirements differ from admitted local wheels")
+
+
+def preflight_inputs(args: argparse.Namespace, donors: dict) -> dict[str, str]:
+    """Reject incomplete local material before creating any payload output."""
+    dependency_root()
+    backend = local_build_backend()
+    if args.python_archive is None:
+        dependency_file(donors["python"])
+    else:
+        admit(args.python_archive, donors["python"])
+    admit_runtime_requirements(ROOT / "windows/desktop/runtime-requirements.txt", donors["wheels"])
+    for identity in [
+        *donors["wheels"],
+        *donors["decoder"]["sources"],
+        *donors["identity_crypto"]["sources"],
+        donors["winsw"],
+    ]:
+        dependency_file(identity)
+    _, person = person_model_manifest()
+    for identity in person["artifacts"]:
+        dependency_file(identity, "sha384")
+    tool_root = os.environ.get("K5_DONOR_TOOL_ROOT")
+    for name, source in (("mediamtx", args.media_exe), ("caddy", args.gateway_exe)):
+        identity = worker_download(source, name)
+        if tool_root:
+            admit(Path(tool_root) / (name + ".zip"), identity)
+        else:
+            dependency_file(identity)
+    return backend
+
+
+def compile_sealed_bytecode(site_packages: Path) -> dict:
+    """Ship checked-source bytecode, never a native model or inference cache."""
+    import importlib.util
+    import py_compile
+    import stat
+
+    if sys.pycache_prefix is not None:
+        raise ValueError("Bytecode cache prefix must remain unset")
+    root = site_packages.absolute()
+    root_info = root.lstat()
+    if (
+        not stat.S_ISDIR(root_info.st_mode)
+        or root.is_symlink()
+        or getattr(root_info, "st_file_attributes", 0) & 0x400
+    ):
+        raise ValueError("Ordinary bytecode source root required")
+    sources = []
+    total = 0
+    for directory, names, files in os.walk(root, followlinks=False):
+        names.sort()
+        for name in [*names, *sorted(files)]:
+            path = Path(directory) / name
+            info = path.lstat()
+            if path.is_symlink() or getattr(info, "st_file_attributes", 0) & 0x400:
+                raise ValueError("Aliased bytecode source refused")
+            if not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)):
+                raise ValueError("Ordinary bytecode source required")
+            if path.suffix.lower() in {".pyc", ".pyo"}:
+                raise ValueError("Preexisting bytecode refused")
+            if path.suffix == ".py" and stat.S_ISREG(info.st_mode):
+                total += info.st_size
+                if info.st_size > 2 * 1024**2 or total > 64 * 1024**2:
+                    raise ValueError("Bytecode source size exceeds bound")
+                sources.append(path)
+    if not sources or len(sources) > 10000:
+        raise ValueError("Bytecode source inventory exceeds bound")
+    for source in sorted(sources):
+        target = Path(importlib.util.cache_from_source(str(source), optimization=""))
+        target.parent.mkdir(exist_ok=True)
+        if target.exists() or target.is_symlink():
+            raise ValueError("Bytecode target must be new")
+        py_compile.compile(
+            str(source),
+            cfile=str(target),
+            dfile=source.relative_to(root).as_posix(),
+            doraise=True,
+            optimize=0,
+            invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH,
+        )
+        raw = target.read_bytes()
+        if (
+            raw[:4] != importlib.util.MAGIC_NUMBER
+            or int.from_bytes(raw[4:8], "little") != 3
+            or raw[8:16] != importlib.util.source_hash(source.read_bytes())
+        ):
+            raise ValueError("Checked-source bytecode header differs")
+    return {
+        "compiler": "CPython " + ".".join(map(str, sys.version_info[:3])),
+        "cache_tag": sys.implementation.cache_tag,
+        "invalidation": "checked-hash",
+        "optimization": 0,
+        "source_files": len(sources),
+        "source_bytes": total,
+    }
+
+
 def build(args: argparse.Namespace) -> None:
+    global _DEPENDENCY_ROOT
     phase("initialization")
-    if sys.platform != "win32" or sys.version_info[:2] != (3, 12):
-        raise ValueError("Payload compilation requires a native Windows Python 3.12 builder")
+    if (
+        sys.platform != "win32"
+        or sys.version_info[:3] != (3, 12, 10)
+        or sys.implementation.name != "cpython"
+    ):
+        raise ValueError(
+            "Payload compilation requires the pinned native Windows CPython 3.12.10 builder"
+        )
     if not re.fullmatch(r"[0-9a-f]{40}", args.head_sha):
         raise ValueError("Exact source revision required")
     output = args.output.absolute()
     if output.exists():
         raise ValueError("Build output must be new; existing contents are never removed")
+    _DEPENDENCY_ROOT = getattr(args, "dependency_root", None)
+    donors = json.loads(DONORS.read_text(encoding="utf-8"))
+    build_backend = preflight_inputs(args, donors)
     output.mkdir(parents=True)
     payload, wheels = output / "payload", output / "wheels"
     runtime = payload / "runtime"
     runtime.mkdir(parents=True)
     wheels.mkdir()
-    donors = json.loads(DONORS.read_text(encoding="utf-8"))
     phase("embedded_runtime")
     archive = args.python_archive
     if archive is None:
@@ -775,21 +1051,16 @@ def build(args: argparse.Namespace) -> None:
     extract_python(archive, runtime)
     requirements = ROOT / "windows/desktop/runtime-requirements.txt"
     phase("dependency_download")
-    run(
-        [
-            sys.executable,
-            "-m",
-            "pip",
-            "download",
-            "--only-binary=:all:",
-            "--no-deps",
-            "--require-hashes",
-            "--dest",
-            str(wheels),
-            "-r",
-            str(requirements),
-        ]
-    )
+    for pin in donors["wheels"]:
+        filename = pin["filename"]
+        if (
+            not isinstance(filename, str)
+            or PurePosixPath(filename).name != filename
+            or "\\" in filename
+            or ":" in filename
+        ):
+            raise ValueError("Offline dependency wheel filename invalid")
+        download(pin, wheels / filename)
     phase("dependency_admission")
     wheel_inventory = inventory_wheels(wheels, donors["wheels"])
     site_packages = runtime / "Lib/site-packages"
@@ -815,7 +1086,18 @@ def build(args: argparse.Namespace) -> None:
     product_wheels = output / "product-wheel"
     phase("product_wheel_build")
     run(
-        [sys.executable, "-m", "pip", "wheel", ".", "--no-deps", "--wheel-dir", str(product_wheels)]
+        [
+            sys.executable,
+            "-m",
+            "pip",
+            "wheel",
+            ".",
+            "--no-index",
+            "--no-build-isolation",
+            "--no-deps",
+            "--wheel-dir",
+            str(product_wheels),
+        ]
     )
     project = list(product_wheels.glob("*.whl"))
     if len(project) != 1:
@@ -895,6 +1177,8 @@ def build(args: argparse.Namespace) -> None:
         + b"\r\n\r\nComplete included Python and Windows binary-component terms:\r\n\r\n"
         + (runtime / "LICENSE.txt").read_bytes()
     )
+    phase("sealed_bytecode")
+    bytecode = compile_sealed_bytecode(site_packages)
     phase("dependency_inventory")
     (payload / "dependency-inventory.json").write_text(
         json.dumps(
@@ -902,6 +1186,10 @@ def build(args: argparse.Namespace) -> None:
                 "schema_version": 1,
                 "head_sha": args.head_sha,
                 "scope": "Native Windows surveillance, administration and person analytics",
+                "build_network_required": False,
+                "offline_dependency_store": True,
+                "sealed_python_bytecode": bytecode,
+                "build_backend": build_backend,
                 "onvif_camera_onboarding": True,
                 "direct_rtsp_enrollment": True,
                 "admin_user_management": True,
@@ -967,11 +1255,13 @@ def build(args: argparse.Namespace) -> None:
             + IDENTITY_CRYPTO_SMOKE
             + "print('embedded smoke: identity_imports', flush=True); "
             "import cv2,numpy; print('embedded smoke: cv2_numpy', flush=True); "
-            "import openvino,re; print('embedded smoke: openvino', flush=True); "
             "from k5vision.operator_analytics_person import "
             "load_installed_person_configuration,_PersonDetector; "
             "person=load_installed_person_configuration({}); assert person is not None; "
             "print('embedded smoke: person_configuration', flush=True); "
+            "from k5vision.operator_person_telemetry import configure_local_person_telemetry; "
+            "configure_local_person_telemetry(); "
+            "import openvino,re; print('embedded smoke: openvino', flush=True); "
             "detector=_PersonDetector(person, inference_threads=1, fixed_view_input=True); "
             "print('embedded smoke: person_detector', flush=True); "
             "assert detector.infer(bytes(544*320*4),544,320,544*4,0)==(); "
@@ -994,6 +1284,8 @@ def build(args: argparse.Namespace) -> None:
     generated = output / "PayloadIdentity.generated.cs"
     phase("payload_manifest")
     manifest_sha = write_manifest(payload, args.head_sha, generated)
+    if (payload / "payload-manifest.json").stat().st_size > 4 * 1024**2:
+        raise ValueError("Payload manifest exceeds native seal bound")
     print(
         json.dumps(
             {
@@ -1017,6 +1309,11 @@ def main() -> int:
     parser.add_argument("--media-exe", type=Path, required=True)
     parser.add_argument("--gateway-exe", type=Path, required=True)
     parser.add_argument("--python-archive", type=Path)
+    parser.add_argument(
+        "--dependency-root",
+        type=Path,
+        help="Local SHA-256/SHA-384 input store; defaults to K5_OFFLINE_DEPENDENCY_ROOT",
+    )
     args = parser.parse_args()
     try:
         build(args)

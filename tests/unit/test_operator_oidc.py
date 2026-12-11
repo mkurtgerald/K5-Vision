@@ -557,3 +557,149 @@ def test_untrusted_jwk_work_factors_and_operations_are_bounded(setup, idp, chang
     _configure(setup, idp)
     idp.key_changes = change
     assert _flow(setup, idp).headers["location"] == "/operator/?sso_error=not_accepted"
+
+
+@pytest.mark.parametrize(
+    "issuer",
+    [
+        "https://10.20.30.40/realm",
+        "https://172.16.2.3/realm",
+        "https://192.168.4.5/realm",
+        "https://100.64.2.3/realm",
+        "https://[fd12::1234]/realm",
+        "http://127.0.0.1:12345",
+        "http://[::1]:12345",
+    ],
+)
+def test_offline_provider_admits_numeric_local_issuers_without_resolution(issuer, monkeypatch):
+    import socket
+
+    from k5vision.operator_oidc import _url
+
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *args, **kwargs: pytest.fail("DNS used"))
+    assert _url(issuer) == issuer
+
+
+@pytest.mark.parametrize(
+    "issuer",
+    [
+        "https://8.8.8.8/realm",
+        "https://[2606:4700:4700::1111]/realm",
+        "https://identity.example.org/realm",
+        "https://localhost/realm",
+        "https://198.51.100.1/realm",
+        "https://169.254.169.254/realm",
+        "https://0.0.0.0/realm",
+        "https://[::]/realm",
+        "https://224.0.0.1/realm",
+        "https://[ff02::1]/realm",
+        "https://[fe80::1234]/realm",
+        "https://2130706433/realm",
+    ],
+)
+@pytest.mark.parametrize("child", [False, True])
+def test_offline_provider_refuses_nonlocal_before_process_or_transport(issuer, child, monkeypatch):
+    from k5vision import operator_oidc as module
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("Rejected provider reached a process or HTTP transport")
+
+    monkeypatch.setattr(module.subprocess, "Popen", forbidden)
+    monkeypatch.setattr(module, "build_opener", forbidden)
+    request = module.fetch_json if child else module._fetch_json_in_process
+    with pytest.raises(OIDCError, match="^Identity provider request failed$"):
+        request(issuer)
+
+
+@pytest.mark.parametrize("endpoint", ["authorization_endpoint", "token_endpoint", "jwks_uri"])
+def test_local_discovery_cannot_redirect_browser_or_credentials_to_public_provider(
+    setup, idp, endpoint
+):
+    http, oidc, _, _, _, _ = setup
+    _configure(setup, idp)
+    idp.metadata_changes[endpoint] = "https://8.8.8.8/private-provider-endpoint"
+    response = http.post("/api/v1/auth/oidc/start")
+    assert response.status_code == 503
+    assert response.json() == {"detail": "sso_signin_unavailable"}
+    assert "location" not in response.headers
+    assert idp.token_requests == 0
+    with pytest.raises(OIDCError, match="Identity provider test failed"):
+        oidc.test()
+
+
+def test_legacy_cloud_provider_and_links_remain_readable_but_cannot_contact_network(
+    identity, setup
+):
+    http, oidc, _, account, _, _ = setup
+    oidc.store.configure(
+        enabled=True,
+        display_name="Retained cloud identity",
+        issuer="https://legacy-identity.example.org/realm",
+        client_id="retained-client",
+        client_secret="retained-private-client-secret",
+    )
+    link = oidc.store.link(subject="retained-subject", user_id=account.id)
+    before = oidc.store.provider(private=True)
+    assert before["offline_compatible"] is False
+    assert http.get("/api/v1/auth/oidc").json()["available"] is False
+    requests = []
+
+    def forbidden(url, **kwargs):
+        requests.append(url)
+        pytest.fail("Retained cloud configuration contacted the network")
+
+    oidc._fetch = forbidden
+    with pytest.raises(OIDCError):
+        oidc.test()
+    with pytest.raises(OIDCError):
+        oidc.start("http://127.0.0.1:40123/api/v1/auth/oidc/callback", secrets.token_urlsafe(32))
+    assert requests == []
+    reopened = AccountSecurityStore(identity.directory, identity.site_id)
+    try:
+        restored = OIDCStore(reopened)
+        assert restored.provider(private=True) == before
+        assert restored.links() == [link]
+        assert restored.provider(private=True)["client_secret"] == "retained-private-client-secret"
+    finally:
+        reopened.close()
+
+
+def test_admin_cannot_enable_new_public_provider_or_replace_existing_local_settings(setup, idp):
+    http, oidc, _, _, _, _ = setup
+    _configure(setup, idp)
+    before = oidc.store.provider(private=True)
+    login = http.post(
+        "/api/v1/auth/login",
+        json={"username": "federation-admin", "password": "federation-test-password"},
+    )
+    response = http.put(
+        "/api/v1/operator/admin/sso/provider",
+        headers={"Authorization": "Bearer " + login.json()["session_token"]},
+        json={
+            "enabled": True,
+            "display_name": "Public replacement",
+            "issuer": "https://identity.example.org",
+            "client_id": "cloud-client",
+        },
+    )
+    assert response.status_code == 422
+    assert response.json() == {"detail": "sso_configuration_refused"}
+    assert oidc.store.provider(private=True) == before
+
+
+def test_local_http_provider_ignores_inherited_online_proxy_configuration(idp, monkeypatch):
+    from k5vision.operator_oidc import _fetch_json_in_process
+
+    for name in (
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+    ):
+        monkeypatch.setenv(name, "http://192.0.2.1:1")
+    monkeypatch.setenv("NO_PROXY", "")
+    monkeypatch.setenv("no_proxy", "")
+    document = _fetch_json_in_process(idp.issuer + "/.well-known/openid-configuration")
+    assert document["issuer"] == idp.issuer

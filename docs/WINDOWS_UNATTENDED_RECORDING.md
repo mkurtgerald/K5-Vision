@@ -1,10 +1,9 @@
 # Unattended Windows recording
 
-This work replaces the desktop-owned recorder with the Windows service
-`K5VisionRecorder`. It is under development; the published
-[`k5-windows-beta-2d74334` installer](https://github.com/mkurtgerald/K5-Vision/releases/tag/k5-windows-beta-2d74334)
-does not contain this architecture. A source change or a passing unit test does
-not qualify an installer for unattended operation.
+The Windows service `K5VisionRecorder` owns recording independently of the
+desktop client. A source change or a passing unit test does not qualify an
+installer for unattended operation. Use the installer supplied in the shared
+workspace and its matching Windows acceptance results.
 
 ## Required behavior
 
@@ -52,6 +51,27 @@ control use a separate authenticated local pipe. Neither pipe accepts arbitrary
 executables, profile paths, recording paths, or listening addresses. The
 operator workspace remains local to this Windows station; this change does not
 establish a supported remote-client or multi-recorder deployment.
+
+## Automatic sleep and resume
+
+Before starting recording workers, the recorder requests that Windows stay
+awake. It retains the request while preparing recordings, waiting for motion,
+reconnecting cameras, and stopping. The display may turn off normally.
+After a Windows resume notification, a background worker obtains a fresh
+request before releasing the previous one. Normal shutdown releases the request
+and unregisters notifications. The desktop client warns when acquisition or
+renewal cannot be confirmed; a power API failure does not stop camera recording.
+
+An accepted request does not prove that Windows will enforce it. Explicit Sleep,
+Shutdown, lid actions, critical battery and administrator power policy remain
+Windows decisions. Modern Standby on battery can expire the request five minutes
+after the sleep timeout. K5 does not periodically renew requests to override that
+limit. A recorder crash also leaves a gap until Windows restarts the service.
+
+Installed-service testing must observe the actual request, display-off recording
+and motion arming beyond the idle timeout, renewal after an actual resume, and
+release on stop or crash. API-only checks cannot establish those behaviors or
+overnight reliability on the intended Windows hardware.
 
 ## Existing installations
 
@@ -115,6 +135,15 @@ from the same run, with matching source, installer, launcher, and manifest
 identities; a failed GUI lane must not prevent independent diagnosis of those
 boundaries. Older desktop-only publication checks are insufficient for this
 architecture.
+
+The candidate also requires a separate installed integration-admission lane
+covering all 25 cross-process regressions, and failed-update recovery evidence.
+Recovery qualification includes a separately identified failed-activation fixture,
+an interrupted canonical installer with a real accepted configuration change,
+and a planned reboot while an update is pending. Original GUI and clock journey
+deadlines and the original normal-boot checks remain unchanged. Failed-update
+recovery preserves live compatible site state; its protected pre-update copy is
+not an automatic database rewind or a supported site-backup feature.
 
 The actual installer and its source and payload hashes must be tied to a
 Windows acceptance receipt that establishes:

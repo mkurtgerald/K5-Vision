@@ -135,7 +135,7 @@ def _ntp_wire(monkeypatch, *, mutate=lambda value: None, wall_step=0, near=1_800
 
 def test_ntp_measurement_requires_matching_server_nonce_and_fresh_timestamps(monkeypatch):
     _ntp_wire(monkeypatch)
-    result = measure("time.example")
+    result = measure("127.0.0.1")
     assert result["offset_seconds"] == pytest.approx(0.5, abs=0.000002)
     assert result["uncertainty_seconds"] == pytest.approx(0.004, abs=0.000002)
     assert result["sync_verified"] is True
@@ -159,13 +159,13 @@ def test_ntp_measurement_requires_matching_server_nonce_and_fresh_timestamps(mon
 def test_ntp_rejects_replay_unsynchronized_invalid_or_uncertain_servers(monkeypatch, mutation):
     _ntp_wire(monkeypatch, mutate=mutation)
     with pytest.raises(ValueError):
-        measure("time.example")
+        measure("127.0.0.1")
 
 
 def test_ntp_does_not_confuse_host_clock_step_with_server_offset(monkeypatch):
     _ntp_wire(monkeypatch, wall_step=172800)
     with pytest.raises(ValueError):
-        measure("time.example")
+        measure("127.0.0.1")
 
 
 def _native_administrator(profile, *, proof=True, accept=True, nonce=True, apply=True):
@@ -177,7 +177,7 @@ def _native_administrator(profile, *, proof=True, accept=True, nonce=True, apply
         "status": "available",
         "service_running": True,
         "mode": "manual",
-        "ntp_servers": ["old.example"],
+        "ntp_servers": ["192.168.10.10"],
     }
     called = []
 
@@ -199,7 +199,7 @@ def _native_administrator(profile, *, proof=True, accept=True, nonce=True, apply
         assert len(value["nonce"]) == 32
         assert request.parent == response.parent == profile / "time-admin"
         assert not response.exists()
-        if apply:
+        if apply and value["operation"] == "configure":
             configuration.update(mode=value["mode"], ntp_servers=value["ntp_servers"])
         response.write_text(
             json.dumps(
@@ -214,7 +214,7 @@ def _native_administrator(profile, *, proof=True, accept=True, nonce=True, apply
         response.chmod(0o600)
 
     def measured(server):
-        assert server in {"old.example", "new.example"}
+        assert server in {"192.168.10.10", "192.168.10.11"}
         result = unavailable_reference()
         if proof:
             result.update(
@@ -243,9 +243,9 @@ def _native_administrator(profile, *, proof=True, accept=True, nonce=True, apply
 
 def test_native_configuration_requires_actual_readback_and_reference(private_profile):
     value, calls, _configuration = _native_administrator(private_profile)
-    result = value.operate("configure", ntp_servers=["new.example"])
+    result = value.operate("configure", ntp_servers=["192.168.10.11"])
     assert calls[0]["operation"] == "configure"
-    assert result["host"]["ntp_servers"] == ["new.example"]
+    assert result["host"]["ntp_servers"] == ["192.168.10.11"]
     assert result["operation"] == {"action": "configure", "status": "verified", "verified": True}
     assert not list((private_profile / "time-admin").iterdir())
 
@@ -288,7 +288,7 @@ def test_unreliable_issuer_identity_cannot_issue_native_capability(private_profi
 
 def test_successful_native_action_does_not_invent_synchronization(private_profile):
     value, _calls, _ = _native_administrator(private_profile, proof=False)
-    assert value.operate("configure", ntp_servers=["new.example"])["operation"] == {
+    assert value.operate("configure", ntp_servers=["192.168.10.11"])["operation"] == {
         "action": "configure",
         "status": "configured",
         "verified": False,
@@ -306,7 +306,7 @@ def test_native_refusal_wrong_nonce_or_unchanged_configuration_fail_closed(
 ):
     value, _, _ = _native_administrator(private_profile, **changes)
     with pytest.raises(TimeAdministrationError, match="^time_operation_failed$"):
-        value.operate("configure", ntp_servers=["new.example"])
+        value.operate("configure", ntp_servers=["192.168.10.11"])
     assert not list((private_profile / "time-admin").iterdir())
 
 
@@ -330,6 +330,7 @@ def test_missing_native_helper_is_finite_without_an_elevation_attempt(private_pr
         private_profile,
         executable=private_profile / "missing-supervisor.exe",
         invoke=lambda *args: called.append(args),
+        read_configuration=lambda: {"mode": "manual", "ntp_servers": ["192.168.10.10"]},
     )
     with pytest.raises(TimeAdministrationError, match="^time_unavailable$"):
         value.operate("resync")
@@ -446,10 +447,10 @@ def test_camera_ntp_configuration_reads_back_without_claiming_ntp_accuracy(monke
     camera = _Camera()
     _connect_camera(monkeypatch, camera)
     result = _camera_operation(
-        _camera_source(), "configure", {"from_dhcp": False, "ntp_servers": ["time.example"]}, 15
+        _camera_source(), "configure", {"from_dhcp": False, "ntp_servers": ["192.168.10.10"]}, 15
     )
     assert result["ntp"]["mode"] == "ntp"
-    assert result["ntp"]["servers"] == ["time.example"]
+    assert result["ntp"]["servers"] == ["192.168.10.10"]
     assert result["operation"] == {"action": "configure", "status": "configured", "verified": False}
     assert result["absolute_sync_verified"] is False
     assert "private-password" not in json.dumps(result)
@@ -566,7 +567,7 @@ def test_camera_cancellation_keeps_mutation_lease_until_physical_operation_finis
     asyncio.run(exercise())
 
 
-def test_ntp_parent_kills_and_reaps_a_stalled_dns_probe(monkeypatch):
+def test_ntp_parent_kills_and_reaps_a_stalled_native_probe(monkeypatch):
     import subprocess
 
     import k5vision.operator_native_process as native
@@ -586,7 +587,7 @@ def test_ntp_parent_kills_and_reaps_a_stalled_dns_probe(monkeypatch):
 
         def communicate(self, request, *, timeout):
             assert timeout == 5
-            assert json.loads(request) == {"server": "time.example"}
+            assert json.loads(request) == {"server": "127.0.0.1"}
             events.append("request_sent")
             raise subprocess.TimeoutExpired("owned probe", timeout)
 
@@ -603,7 +604,7 @@ def test_ntp_parent_kills_and_reaps_a_stalled_dns_probe(monkeypatch):
 
     monkeypatch.setattr(native, "_WindowsJob", Job)
     monkeypatch.setattr(admin.subprocess, "Popen", lambda *args, **kwargs: Process())
-    assert measure_reference("time.example") == unavailable_reference()
+    assert measure_reference("127.0.0.1") == unavailable_reference()
     assert (
         events[-2:] == ["killed", "reaped"]
         if os.name != "nt"

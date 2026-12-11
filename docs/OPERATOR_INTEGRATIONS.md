@@ -14,6 +14,13 @@ old machine access. Human bearer sessions and browser cookies cannot substitute 
 this separate credential. Current camera membership and current grants are checked
 again for every machine read, event and response.
 
+Machine admission and its durable event/response decisions share one SQLite
+transaction across processes. Token rotation, revocation and camera-scope changes
+serialize with retrieval and event/response writes. A failed retrieval batch
+rolls back its delivery attempts without leaving partial in-memory leases. The
+installed Windows candidate must run all 25 process regressions in its own
+embedded interpreter as a separate acceptance lane.
+
 Saving configuration does not claim a provider exists. A connection remains
 `awaiting_provider` until an actual authenticated compatible handshake arrives.
 The `ready` status means a recent accepted contract handshake, not successful model

@@ -7,24 +7,41 @@ _WORKFLOW = (
 )
 
 
-def test_hash_pinned_gui_compiler_retries_only_transient_transport_faults():
-    """A GitHub release outage may be retried, never a mismatched compiler."""
+def test_hash_pinned_gui_compiler_uses_only_the_admitted_local_archive():
+    """The installer compiler must be admitted before its local archive runs."""
     workflow = _WORKFLOW.read_text(encoding="utf-8")
-    downloader = workflow.split("Provision exact reviewed Inno Setup compiler", 1)[1].split(
+    provisioner = workflow.split("Provision exact reviewed Inno Setup compiler", 1)[1].split(
         "Build click-through native Windows installer", 1
     )[0]
-    assert "for ($attempt = 1; $attempt -le 3; $attempt++)" in downloader
-    assert "@(408, 429, 500, 502, 503, 504)" in downloader
-    assert "Remove-Item -LiteralPath $archive -Force -ErrorAction SilentlyContinue" in downloader
-    assert 'throw "Reviewed Inno Setup archive transport unavailable"' in downloader
-    assert downloader.index("Invoke-WebRequest -Uri $identity.url") < downloader.index(
-        "Get-FileHash -LiteralPath $archive -Algorithm SHA256"
-    )
-    assert "(Get-FileHash -LiteralPath $archive -Algorithm SHA256)" in downloader
-    assert "$actual.Length -ne $identity.bytes" in downloader
+    assert "(Get-Content -LiteralPath windows/desktop/donors.json -Raw" in provisioner
+    assert ".inno_setup" in provisioner
+    assert 'Join-Path $env:K5_OFFLINE_DEPENDENCY_ROOT ("sha256/" + $identity.sha256)' in provisioner
+    assert "Invoke-WebRequest" not in provisioner
+    assert "$identity.url" not in provisioner
+    copy = "Copy-Item -LiteralPath $localArchive -Destination $archive -ErrorAction Stop"
+    checksum = "(Get-FileHash -LiteralPath $archive -Algorithm SHA256)"
+    mismatch = 'throw "Inno Setup compiler archive identity mismatch"'
+    execute = "Start-Process -FilePath $archive"
+    assert provisioner.index(copy) < provisioner.index(checksum) < provisioner.index(mismatch)
+    assert provisioner.index(mismatch) < provisioner.index(execute)
+    assert "$actual.Length -ne $identity.bytes" in provisioner
+    assert ".Hash.ToLowerInvariant() -ne $identity.sha256" in provisioner
     assert (
-        "Native Inno Setup compiler 6.4.3 admitted by exact official archive SHA256" in downloader
+        'if ($process.ExitCode -ne 0) { throw "Reviewed compiler installation failed" }'
+        in provisioner
     )
+    assert '"ISCC.exe"' in provisioner
+    assert 'throw "Reviewed compiler frontend unavailable"' in provisioner
+    assert (
+        "Native Inno Setup compiler 6.4.3 admitted by exact official archive SHA256" in provisioner
+    )
+    compiler = workflow.split("Build click-through native Windows installer", 1)[1].split(
+        "Stage byte-admitted unqualified candidate", 1
+    )[0]
+    assert "if ($compilerExit -ne 0)" in compiler
+    assert r"^Compiler engine version: Inno Setup 6\.4\.3(?:\s|$)" in compiler
+    assert "}).Count -ne 1)" in compiler
+    assert 'throw "Unexpected Inno Setup compiler engine version"' in compiler
 
 
 def test_failed_gui_analytics_does_not_skip_independent_upgrade_reversal():

@@ -42,7 +42,7 @@ def _pending_operation(value, monkeypatch, pool):
         original(request, response)
 
     monkeypatch.setattr(value, "_wait_service_approval", waiting)
-    operation = pool.submit(value.operate, "configure", ntp_servers=["new.example"])
+    operation = pool.submit(value.operate, "configure", ntp_servers=["192.168.10.11"])
     assert entered.wait(2), "Service did not issue the protected approval request"
     assert not operation.done()
     return operation, paths[0], paths[1]
@@ -68,7 +68,7 @@ def test_service_waits_for_gui_result_and_retains_native_readback(recorder, monk
     value, configuration = recorder
     with ThreadPoolExecutor(max_workers=1) as pool:
         operation, request, response = _pending_operation(value, monkeypatch, pool)
-        configuration["ntp_servers"] = ["new.example"]
+        configuration["ntp_servers"] = ["192.168.10.11"]
         payload = _respond(request, response)
         result = operation.result(timeout=2)
     assert payload["owner_created_100ns"] == 134065190123456789
@@ -95,7 +95,7 @@ def test_service_waits_for_native_result_writer_to_close(recorder, monkeypatch):
             return original_open(path, *args, **kwargs)
 
         monkeypatch.setattr(Path, "open", native_result_open)
-        configuration["ntp_servers"] = ["new.example"]
+        configuration["ntp_servers"] = ["192.168.10.11"]
         _respond(request, response)
         result = operation.result(timeout=2)
     assert len(opened) >= 3  # blocked probe, completed probe, strict result read
@@ -134,7 +134,7 @@ def test_service_gui_approval_keeps_nonce_error_and_actual_configuration_checks(
     with ThreadPoolExecutor(max_workers=1) as pool:
         operation, request, response = _pending_operation(value, monkeypatch, pool)
         if apply:
-            configuration["ntp_servers"] = ["new.example"]
+            configuration["ntp_servers"] = ["192.168.10.11"]
         _respond(request, response, **changes)
         with pytest.raises(TimeAdministrationError, match="^" + code + "$"):
             operation.result(timeout=2)
