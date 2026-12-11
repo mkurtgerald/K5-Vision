@@ -45,13 +45,19 @@ CODE_PINS = {
     "private-beta-proposal/fetch_manifest.py": "5d22f9477df4b8ac5da9364461d7e2da095ddd7e3b4474a173f1779ca657d333",
 }
 OVERLAYS = {
-    "boot_upgrade/qa/probe_windows_guest_recording.ps1": "58cc1451082ccec3c44e327ed789e0390f720eceb74a2e68a704c1c4baf6b466",
+    "boot_upgrade/qa/probe_windows_guest_recording.ps1": "0213887ded174ea0b77e370c3ef11fef501ba84f05820b86d6a0c4a57a49698d",
     "boot_upgrade/qa/windows_guest_witness.ps1": "a2f7fd0964254b16dd09c6d3b7d5e538e5ecd1dbc3cdb9c10e5f963f2f4a9ea3",
-    "boot_upgrade/run_planned_boot.ps1": "5aed126897f14ca6d078ff6057ea2221e092ec048a9ba479212067caec183038",
-    "boot_upgrade/boot-tool-manifest.json": "2bf5018a94c6b55bd340ca29a4e482863e04452d2f3c5b1898b10e7885332955",
-    "rollback/pending_boot.py": "848ef1b5c111f75cac9dc0b2607506ded6303a51b5bd39c1c94dcfb2bb225a2b",
+    "boot_upgrade/run_planned_boot.ps1": "70faec966082b14b3152e056ec12402be878f3f17b85661e8f6708efb5ae4478",
+    "boot_upgrade/boot-tool-manifest.json": "3bc791383a8977f114c79661a5021c754d4374a38e82044bd31d10910e495379",
+    "rollback/pending_boot.py": "0dac6d6bcc4156efde3d07a2d4534f6a804bd2edb199b1ff4ea4d0e6bcb4aad2",
 }
 BOOTSTRAP_SHA = "b8ef1a885d876d0a66833b3350221bd66794f972843e418815628278b9163909"
+PANTHER_PRIVATE_LOGS = (
+    "panther-setupact-private.log",
+    "panther-setuperr-private.log",
+    "panther-unattendgc-setupact-private.log",
+    "panther-unattendgc-setuperr-private.log",
+)
 BEGIN = "<!-- K5-PROVISIONING-PROBE-INDEX-V1 -->\n"
 END = "<!-- END-K5-PROVISIONING-PROBE-INDEX-V1 -->"
 CLAIMS_FALSE = (
@@ -84,17 +90,13 @@ def unique_object(pairs):
 
 def document(path):
     require(
-        path.is_file()
-        and not path.is_symlink()
-        and 0 < path.stat().st_size <= 16 * 1024**2,
+        path.is_file() and not path.is_symlink() and 0 < path.stat().st_size <= 16 * 1024**2,
         "Finite diagnostic document required",
     )
     return json.loads(
         path.read_text(encoding="utf-8-sig"),
         object_pairs_hook=unique_object,
-        parse_constant=lambda _: (_ for _ in ()).throw(
-            RuntimeError("Nonfinite diagnostic JSON")
-        ),
+        parse_constant=lambda _: (_ for _ in ()).throw(RuntimeError("Nonfinite diagnostic JSON")),
     )
 
 
@@ -146,9 +148,7 @@ def helpers():
         "_provisioning_private_transfer",
         github / "private-transfer/private_transfer.py",
     )
-    entry = load(
-        "_provisioning_draft_entry", github / "private-beta-proposal/draft_entry.py"
-    )
+    entry = load("_provisioning_draft_entry", github / "private-beta-proposal/draft_entry.py")
     return transfer, entry
 
 
@@ -207,9 +207,7 @@ def invocation_source(root):
     admitted_overlays(root)
     outer = (root / "boot_upgrade/run_planned_boot.ps1").read_text()
     anchor = "$ErrorActionPreference='Stop'\n$controller="
-    require(
-        outer.count(anchor) == 1, "Exact reviewed native preparation boundary absent"
-    )
+    require(outer.count(anchor) == 1, "Exact reviewed native preparation boundary absent")
     prefix = outer.split(anchor, 1)[0]
     require(
         "$sourceHashes['windows_guest_bootstrap.exe']" in prefix
@@ -258,9 +256,7 @@ def admit_observation(raw, provenance, package, *, run_id, attempt, head):
     )
     transfer = raw.get("transfer_id")
     require(
-        isinstance(transfer, str)
-        and str(UUID(transfer)) == transfer
-        and UUID(transfer).int != 0,
+        isinstance(transfer, str) and str(UUID(transfer)) == transfer and UUID(transfer).int != 0,
         "Fresh owned provisioning transfer identity absent",
     )
     for key, mode in (
@@ -335,8 +331,7 @@ def admit_observation(raw, provenance, package, *, run_id, attempt, head):
         "Actual SYSTEM/session0 Setup entry absent",
     )
     require(
-        "setup-failure.json" not in receipts
-        and "setup-preflight-failure.json" not in receipts,
+        "setup-failure.json" not in receipts and "setup-preflight-failure.json" not in receipts,
         "Original Setup retained a failure",
     )
     require(
@@ -357,9 +352,7 @@ def admit_observation(raw, provenance, package, *, run_id, attempt, head):
         and hashes.get("windows_guest_witness.ps1")
         == OVERLAYS["boot_upgrade/qa/windows_guest_witness.ps1"]
         and hashes.get("windows_guest_bootstrap.cs") == BOOTSTRAP_SHA
-        and re.fullmatch(
-            r"[a-f0-9]{64}", hashes.get("windows_guest_bootstrap.exe", "")
-        ),
+        and re.fullmatch(r"[a-f0-9]{64}", hashes.get("windows_guest_bootstrap.exe", "")),
         "Actual compiled bootstrap source identity differs",
     )
     require(
@@ -402,9 +395,7 @@ def outputs(asset, head, *, run_id, attempt):
 
 def retain_proof(work, draft, transfer, receipt, *, run_id, attempt, head):
     receipt_path = work / "provisioning-probe-receipt.json"
-    receipt_path.write_text(
-        json.dumps(receipt, sort_keys=True, indent=2, allow_nan=False) + "\n"
-    )
+    receipt_path.write_text(json.dumps(receipt, sort_keys=True, indent=2, allow_nan=False) + "\n")
     candidates = [receipt_path, work / "preparation.log", work / "execution.log"]
     native = work / "native"
     candidates += [
@@ -414,6 +405,7 @@ def retain_proof(work, draft, transfer, receipt, *, run_id, attempt, head):
             "windows-guest-recording-provenance.json",
             "native-provisioning.log",
             "guest-installer-private.log",
+            *PANTHER_PRIVATE_LOGS,
             "run-provisioning.ps1",
         )
     ]
@@ -425,17 +417,13 @@ def retain_proof(work, draft, transfer, receipt, *, run_id, attempt, head):
         "Finite provisioning proof bound exceeded",
     )
     proof = work / f"provisioning-probe-{run_id}-attempt-{attempt}.zip"
-    with zipfile.ZipFile(
-        proof, "x", compression=zipfile.ZIP_DEFLATED, compresslevel=6
-    ) as archive:
+    with zipfile.ZipFile(proof, "x", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
         for path in files:
             archive.write(path, str(path.relative_to(work)).replace("\\", "/"))
     with zipfile.ZipFile(proof) as archive:
         require(archive.testzip() is None, "Provisioning proof CRC readback failed")
     transfer.guard_release(
-        transfer.GitHub(
-            os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
-        ).release()
+        transfer.GitHub(os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")).release()
     )
     draft.upload(proof.name, proof)
     asset = draft.uploaded[-1]
@@ -502,9 +490,7 @@ def prepare(transfer, entry, work, run_id, attempt, head):
             failure_kind=type(error).__name__,
             failure_stage="retained_input_preparation",
         )
-        retain_proof(
-            work, draft, transfer, receipt, run_id=run_id, attempt=attempt, head=head
-        )
+        retain_proof(work, draft, transfer, receipt, run_id=run_id, attempt=attempt, head=head)
         return 1
 
 
@@ -547,23 +533,17 @@ def run(transfer, entry, work, run_id, attempt, head):
 
             entry.install_boundary(pb, gate, draft, draft.config)
             product, store = pb.verify_inputs(work / "inputs")
-            asset_binding(
-                draft, f"run-{R4_RUN}-attempt-{R4_ATTEMPT}-candidate-setup.exe", SETUP
-            )
+            asset_binding(draft, f"run-{R4_RUN}-attempt-{R4_ATTEMPT}-candidate-setup.exe", SETUP)
             asset_binding(
                 draft,
                 f"run-{R4_RUN}-attempt-{R4_ATTEMPT}-candidate-metadata.zip",
                 METADATA,
             )
-            r4 = entry.NamespacedWorkspace(
-                draft, run_id=str(R4_RUN), attempt=str(R4_ATTEMPT)
-            )
+            r4 = entry.NamespacedWorkspace(draft, run_id=str(R4_RUN), attempt=str(R4_ATTEMPT))
             setup, package, _metadata = gate.admit_candidate(
                 r4, work, producer_run_id=R4_RUN, producer_attempt=R4_ATTEMPT
             )
-            python, environment, _tools = gate.prepare_environment(
-                work, product, store, steps
-            )
+            python, environment, _tools = gate.prepare_environment(work, product, store, steps)
             overlays = HERE.parent / "input-reconstruction/gates"
             source = invocation_source(overlays)
             native = work / "native"
@@ -634,17 +614,13 @@ def run(transfer, entry, work, run_id, attempt, head):
             failure_stage="native_provisioning_observation",
         )
     finally:
-        retain_proof(
-            work, draft, transfer, receipt, run_id=run_id, attempt=attempt, head=head
-        )
+        retain_proof(work, draft, transfer, receipt, run_id=run_id, attempt=attempt, head=head)
     return 0 if receipt["provisioning_observation_passed"] else 1
 
 
 def replace_marker(body, envelope):
     require(
-        isinstance(body, str)
-        and body.count(BEGIN) == body.count(END)
-        and body.count(BEGIN) <= 1,
+        isinstance(body, str) and body.count(BEGIN) == body.count(END) and body.count(BEGIN) <= 1,
         "Existing provisioning marker differs",
     )
     if BEGIN in body:
@@ -659,19 +635,13 @@ def replace_marker(body, envelope):
         + "\n"
         + END
     )
-    require(
-        len(text.encode("utf-8")) <= 120000, "Private provisioning index exceeds bound"
-    )
+    require(len(text.encode("utf-8")) <= 120000, "Private provisioning index exceeds bound")
     return text
 
 
-def index(
-    transfer, api, *, run_id, attempt, head, asset_id, size, checksum, current_attempt
-):
+def index(transfer, api, *, run_id, attempt, head, asset_id, size, checksum, current_attempt):
     require(
-        type(attempt) is int
-        and 0 < attempt <= current_attempt
-        and transfer.HEAD.fullmatch(head),
+        type(attempt) is int and 0 < attempt <= current_attempt and transfer.HEAD.fullmatch(head),
         "Original diagnostic producer attempt required",
     )
     require(
@@ -706,9 +676,7 @@ def index(
         "Current private provisioning asset differs",
     )
     with api.request(asset["url"], accept="application/octet-stream") as response:
-        require(
-            response.status == 302, "Official private provisioning redirect required"
-        )
+        require(response.status == 302, "Official private provisioning redirect required")
         url = response.headers.get("Location")
     now = transfer.utcnow()
     expires = transfer.signed_url(url, now)
@@ -786,9 +754,7 @@ def main():
     if args.mode == "index":
         index(
             transfer,
-            transfer.GitHub(
-                os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
-            ),
+            transfer.GitHub(os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")),
             run_id=run_id,
             attempt=args.producer_attempt,
             head=head,

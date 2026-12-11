@@ -1,11 +1,11 @@
 {
   "schema_version": 1,
-  "scope": "Explicit Windows provisioning before unchanged SYSTEM setup and measured recording checkpoints",
+  "scope": "Completed-OS SYSTEM setup; disabled AutoLogon omitted; bounded private Panther logs; original measured criteria retained",
   "files": [
     {
       "path": "qa/probe_windows_guest_recording.ps1",
-      "bytes": 133245,
-      "sha256": "58cc1451082ccec3c44e327ed789e0390f720eceb74a2e68a704c1c4baf6b466"
+      "bytes": 139784,
+      "sha256": "0213887ded174ea0b77e370c3ef11fef501ba84f05820b86d6a0c4a57a49698d"
     },
     {
       "path": "qa/windows_guest_witness.ps1",
@@ -35,7 +35,7 @@
     {
       "path": "run_planned_boot.ps1",
       "bytes": 16629,
-      "sha256": "5aed126897f14ca6d078ff6057ea2221e092ec048a9ba479212067caec183038"
+      "sha256": "70faec966082b14b3152e056ec12402be878f3f17b85661e8f6708efb5ae4478"
     }
   ],
   "required_image": {

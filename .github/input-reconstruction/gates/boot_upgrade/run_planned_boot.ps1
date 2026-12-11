@@ -39,7 +39,7 @@ foreach ($file in Get-ChildItem -LiteralPath guest-native-build -File) {
     if (@($errors).Count) { throw 'Guest controller source did not parse' }
   }
 }
-if ($sourceHashes['probe_windows_guest_recording.ps1'] -ne '58cc1451082ccec3c44e327ed789e0390f720eceb74a2e68a704c1c4baf6b466') { throw 'Native guest controller Git blob differs' }
+if ($sourceHashes['probe_windows_guest_recording.ps1'] -ne '0213887ded174ea0b77e370c3ef11fef501ba84f05820b86d6a0c4a57a49698d') { throw 'Native guest controller Git blob differs' }
 if ($sourceHashes['windows_guest_witness.ps1'] -ne 'a2f7fd0964254b16dd09c6d3b7d5e538e5ecd1dbc3cdb9c10e5f963f2f4a9ea3') { throw 'Native guest witness Git blob differs' }
 if ($sourceHashes['windows_guest_bootstrap.cs'] -ne 'b8ef1a885d876d0a66833b3350221bd66794f972843e418815628278b9163909' -or
     $sourceHashes['windows_guest_bootstrap_controls.cs'] -ne '4757e92ab04d387d9d04f0572949c1224dbfa2f25222cb5680290577ec30c837') { throw 'Guest GUI bootstrap controls source differs' }

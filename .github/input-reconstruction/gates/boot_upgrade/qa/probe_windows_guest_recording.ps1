@@ -1024,6 +1024,114 @@ function Read-GuestInstallerPrivateLog([string]$MountRoot) {
     return $result
 }
 
+function Read-GuestPantherPrivateLogs([string]$MountRoot,[int]$DiskNumber,[string]$DiskUniqueId) {
+    # The caller owns and has already verified this exact read-only partition
+    # mapping. Its deliberate volume mount point is the only reparse boundary
+    # admitted here; every directory below it and every leaf must be ordinary.
+    $roles=@(
+        @{key='setupact';parts=@('Windows','Panther','setupact.log');output='panther-setupact-private.log'},
+        @{key='setuperr';parts=@('Windows','Panther','setuperr.log');output='panther-setuperr-private.log'},
+        @{key='unattendgc_setupact';parts=@('Windows','Panther','UnattendGC','setupact.log');output='panther-unattendgc-setupact-private.log'},
+        @{key='unattendgc_setuperr';parts=@('Windows','Panther','UnattendGC','setuperr.log');output='panther-unattendgc-setuperr-private.log'}
+    )
+    $results=@{}
+    foreach($role in $roles){$results[$role.key]=@{present=$false;retained=$false}}
+    function Assert-PantherReadOnlyMount {
+        $disk=Get-Disk -Number $DiskNumber -ErrorAction Stop
+        if($disk.IsReadOnly -isnot [bool] -or -not $disk.IsReadOnly -or [string]$disk.UniqueId -cne $DiskUniqueId){throw 'Read-only source admission failed'}
+        $mapped=0
+        foreach($partition in @(Get-Partition -DiskNumber $DiskNumber -ErrorAction Stop)){
+            foreach($access in @($partition.AccessPaths)){
+                if([string]::Equals([string]$access,$MountRoot,[StringComparison]::OrdinalIgnoreCase)){$mapped++}
+            }
+        }
+        if($mapped -ne 1){throw 'Read-only source mapping changed'}
+        $mount=Get-Item -LiteralPath $MountRoot -Force -ErrorAction Stop
+        if(-not $mount.PSIsContainer){throw 'Read-only source mount unavailable'}
+    }
+    try{
+        if([string]::IsNullOrEmpty($MountRoot) -or [string]::IsNullOrEmpty($DiskUniqueId)){throw 'Source scope unavailable'}
+        $MountRoot=[IO.Path]::GetFullPath($MountRoot).TrimEnd([char[]]@('\','/'))+[IO.Path]::DirectorySeparatorChar
+        $location=Get-Location
+        if($location.Provider.Name -cne 'FileSystem'){throw 'Private output provider refused'}
+        $workRoot=[IO.Path]::GetFullPath($location.Path)
+        $current=$workRoot
+        while(-not [string]::IsNullOrEmpty($current)){
+            $item=Get-Item -LiteralPath $current -Force -ErrorAction Stop
+            if(-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0){throw 'Private output directory alias refused'}
+            $current=[IO.Path]::GetDirectoryName($current)
+        }
+        Assert-PantherReadOnlyMount
+    }catch{
+        foreach($role in $roles){$results[$role.key].failure_type='source_admission_failed'}
+        return $results
+    }
+    $total=0L
+    foreach($role in $roles){
+        $result=$results[$role.key]
+        $inputStream=$null;$outputStream=$null;$created=$false
+        $destination=$null
+        $failure='source_admission_failed'
+        try{
+            Assert-PantherReadOnlyMount
+            $destination=Join-Path $workRoot $role.output
+            $source=$MountRoot
+            foreach($part in $role.parts){$source=Join-Path $source $part}
+            try{$info=Get-Item -LiteralPath $source -Force -ErrorAction Stop}
+            catch [Management.Automation.ItemNotFoundException]{continue}
+            $result.present=$true
+            $failure='source_alias'
+            $current=$MountRoot
+            for($index=0;$index -lt $role.parts.Count;$index++){
+                $current=Join-Path $current $role.parts[$index]
+                $entry=Get-Item -LiteralPath $current -Force -ErrorAction Stop
+                if(($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or
+                    $entry.PSIsContainer -ne ($index -lt $role.parts.Count-1)){throw 'Ordinary source required'}
+            }
+            $failure='source_too_large'
+            if($info.Length -gt 4194304){throw 'Private source size refused'}
+            $failure='source_open_failed'
+            $inputStream=[IO.File]::Open($source,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+            $failure='destination_create_failed'
+            $outputStream=[IO.FileStream]::new($destination,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None,65536,[IO.FileOptions]::WriteThrough)
+            $created=$true;$buffer=[byte[]]::new(65536);$copied=0L
+            $failure='copy_failed'
+            while(($count=$inputStream.Read($buffer,0,$buffer.Length)) -gt 0){
+                $copied+=$count;$total+=$count
+                if($copied -gt 4194304 -or $total -gt 16777216){$failure='source_too_large';throw 'Private copy bound exceeded'}
+                $outputStream.Write($buffer,0,$count)
+            }
+            $outputStream.Flush($true);$outputStream.Dispose();$outputStream=$null
+            $failure='source_changed'
+            if($copied -ne $info.Length -or $inputStream.Length -ne $copied){throw 'Source length changed'}
+            $inputStream.Position=0
+            $hash=[Security.Cryptography.SHA256]::Create()
+            try{$sourceHash=[BitConverter]::ToString($hash.ComputeHash($inputStream)).Replace('-','').ToLowerInvariant()}finally{$hash.Dispose()}
+            $inputStream.Dispose();$inputStream=$null
+            $failure='source_admission_failed'
+            Assert-PantherReadOnlyMount
+            $failure='copy_verification_failed'
+            $sourceAfter=Get-Item -LiteralPath $source -Force -ErrorAction Stop
+            $output=Get-Item -LiteralPath $destination -Force -ErrorAction Stop
+            if($sourceAfter.PSIsContainer -or $output.PSIsContainer -or
+                ($sourceAfter.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or
+                ($output.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or
+                $sourceAfter.Length -ne $copied -or $output.Length -ne $copied -or
+                (File-Digest $source) -cne $sourceHash -or (File-Digest $destination) -cne $sourceHash){throw 'Private copy verification failed'}
+            $failure='source_admission_failed'
+            Assert-PantherReadOnlyMount
+            $result.retained=$true;$result.bytes=$copied;$result.sha256=$sourceHash
+        }catch{
+            $result.failure_type=$failure
+        }finally{
+            if($null -ne $inputStream){try{$inputStream.Dispose()}catch{}}
+            if($null -ne $outputStream){try{$outputStream.Dispose()}catch{}}
+            if($created -and -not $result.retained){try{Remove-Item -LiteralPath $destination -Force -ErrorAction Stop}catch{}}
+        }
+    }
+    return $results
+}
+
 function Read-BootFailureOffline {
     Assert-Root
     $facts=@{read_only_mount=$false;known_files=@{};own_receipts=@{};setup_logs=@{};subphase='create_access_path';inspection_complete=$false}
@@ -1058,6 +1166,7 @@ function Read-BootFailureOffline {
         }
         foreach($entry in $known.GetEnumerator()){$facts.known_files[$entry.Key]=[bool](Test-Path -LiteralPath (Join-Path $diagnosticMount $entry.Value) -PathType Leaf)}
         $facts.installer_private_log=Read-GuestInstallerPrivateLog $diagnosticMount
+        $facts.panther_private_logs=Read-GuestPantherPrivateLogs $diagnosticMount $diagnosticDisk $diskId
         $facts.subphase='owned_task_diagnostics'
         $facts.task_diagnostics=Read-OwnedTaskDiagnostics $diagnosticMount
         $facts.subphase='own_receipts'
@@ -1315,7 +1424,6 @@ try{
  <settings pass="oobeSystem"><component name="Microsoft-Windows-Shell-Setup" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
  <OOBE><HideEULAPage>true</HideEULAPage><HideOnlineAccountScreens>true</HideOnlineAccountScreens><HideWirelessSetupInOOBE>true</HideWirelessSetupInOOBE><ProtectYourPC>3</ProtectYourPC></OOBE>
  <UserAccounts><AdministratorPassword><Value>$escaped</Value><PlainText>true</PlainText></AdministratorPassword></UserAccounts>
- <AutoLogon><Password><Value>$escaped</Value><PlainText>true</PlainText></Password><Enabled>false</Enabled><LogonCount>0</LogonCount><Username>Administrator</Username><Domain>.</Domain></AutoLogon>
  </component>
  <component name="Microsoft-Windows-International-Core" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS"><InputLocale>0409:00000409</InputLocale><SystemLocale>en-US</SystemLocale><UILanguage>en-US</UILanguage><UserLocale>en-US</UserLocale></component></settings>
 </unattend>
