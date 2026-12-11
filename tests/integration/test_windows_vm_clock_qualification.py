@@ -14,6 +14,7 @@ import json
 import math
 import os
 import platform
+import re
 import secrets
 import shutil
 import time
@@ -39,10 +40,8 @@ _INPUTS = (
     "K5_OPERATOR_PERSON_FIXTURE",
     "K5_VM_CLOCK_PRIMARY_XML",
     "K5_VM_CLOCK_PRIMARY_RECEIPT",
-    "K5_VM_CLOCK_PRIMARY_ARTIFACT_ID",
     "K5_VM_CLOCK_PRIMARY_RUN_ID",
     "K5_VM_CLOCK_PRIMARY_RUN_ATTEMPT",
-    "K5_VM_CLOCK_SETUP_ARTIFACT_ID",
 )
 pytestmark = pytest.mark.skipif(
     os.name != "nt"
@@ -50,6 +49,41 @@ pytestmark = pytest.mark.skipif(
     or not all(os.getenv(name) for name in _INPUTS),
     reason="Dedicated clock acceptance requires an opted-in Windows VM and exact primary evidence",
 )
+
+
+def _primary_transport_inputs(environ):
+    """Admit explicit producer identities without substituting transport kinds."""
+    kind = environ.get("K5_VM_CLOCK_PRIMARY_TRANSPORT_KIND", "github_actions_artifact")
+    providers = {
+        "github_actions_artifact": {
+            "expected_primary_artifact_id": "K5_VM_CLOCK_PRIMARY_ARTIFACT_ID",
+            "expected_setup_artifact_id": "K5_VM_CLOCK_SETUP_ARTIFACT_ID",
+        },
+        "private_release_asset": {
+            "expected_release_id": "K5_VM_CLOCK_PRIMARY_RELEASE_ID",
+            "expected_primary_asset_id": "K5_VM_CLOCK_PRIMARY_ASSET_ID",
+            "expected_setup_asset_id": "K5_VM_CLOCK_SETUP_ASSET_ID",
+        },
+    }
+    if type(kind) is not str or kind not in providers:
+        raise ValueError("VM clock primary transport inputs are incomplete")
+    if any(
+        name in environ
+        for other, names in providers.items()
+        if other != kind
+        for name in names.values()
+    ):
+        raise ValueError("VM clock primary transport inputs are incomplete")
+    result = {"transport_kind": kind}
+    for argument, name in providers[kind].items():
+        value = environ.get(name)
+        if type(value) is not str or re.fullmatch(r"[1-9][0-9]{0,18}", value) is None:
+            raise ValueError("VM clock primary transport inputs are incomplete")
+        identifier = int(value)
+        if identifier > 2**63 - 1:
+            raise ValueError("VM clock primary transport inputs are incomplete")
+        result[argument] = identifier
+    return result
 
 
 def _module(name, path):
@@ -320,8 +354,7 @@ def test_native_windows_vm_clock_qualification(record_testsuite_property):
         installer_sha256=setup_sha256,
         expected_run_id=int(os.environ["K5_VM_CLOCK_PRIMARY_RUN_ID"]),
         expected_run_attempt=int(os.environ["K5_VM_CLOCK_PRIMARY_RUN_ATTEMPT"]),
-        expected_primary_artifact_id=int(os.environ["K5_VM_CLOCK_PRIMARY_ARTIFACT_ID"]),
-        expected_setup_artifact_id=int(os.environ["K5_VM_CLOCK_SETUP_ARTIFACT_ID"]),
+        **_primary_transport_inputs(os.environ),
     )
     api = desktop._Windows()
     runtime = desktop._helpers("test_operator_product_runtime")

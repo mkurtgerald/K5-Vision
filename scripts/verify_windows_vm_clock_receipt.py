@@ -625,20 +625,44 @@ def admit_primary(
     installer_sha256: str,
     expected_run_id: int,
     expected_run_attempt: int,
-    expected_primary_artifact_id: int,
-    expected_setup_artifact_id: int,
+    transport_kind: str = "github_actions_artifact",
+    expected_primary_artifact_id: int | None = None,
+    expected_setup_artifact_id: int | None = None,
+    expected_release_id: int | None = None,
+    expected_primary_asset_id: int | None = None,
+    expected_setup_asset_id: int | None = None,
 ) -> dict:
     """Revalidate actual companion files; producer IDs come from admitted run metadata."""
     _require(type(expected_head) is str and re.fullmatch(r"[a-f0-9]{40}", expected_head))
     _require(type(installer_sha256) is str and re.fullmatch(r"[a-f0-9]{64}", installer_sha256))
-    for identifier in (
-        expected_run_id,
-        expected_run_attempt,
-        expected_primary_artifact_id,
-        expected_setup_artifact_id,
-    ):
+    for identifier in (expected_run_id, expected_run_attempt):
         _integer(identifier, 1, 2**63 - 1)
-    _require(expected_primary_artifact_id != expected_setup_artifact_id)
+    _require(type(transport_kind) is str)
+    if transport_kind == "github_actions_artifact":
+        _require(
+            expected_release_id is None
+            and expected_primary_asset_id is None
+            and expected_setup_asset_id is None
+        )
+        for identifier in (expected_primary_artifact_id, expected_setup_artifact_id):
+            _integer(identifier, 1, 2**63 - 1)
+        _require(expected_primary_artifact_id != expected_setup_artifact_id)
+        producer = {
+            "primary_artifact_id": expected_primary_artifact_id,
+            "setup_artifact_id": expected_setup_artifact_id,
+        }
+    elif transport_kind == "private_release_asset":
+        _require(expected_primary_artifact_id is None and expected_setup_artifact_id is None)
+        for identifier in (expected_release_id, expected_primary_asset_id, expected_setup_asset_id):
+            _integer(identifier, 1, 2**63 - 1)
+        _require(expected_primary_asset_id != expected_setup_asset_id)
+        producer = {
+            "release_id": expected_release_id,
+            "primary_asset_id": expected_primary_asset_id,
+            "setup_asset_id": expected_setup_asset_id,
+        }
+    else:
+        _require(False)
     report_raw, parsed = _scoped_xml(
         primary_report,
         tests=_PRIMARY_TESTS,
@@ -668,6 +692,13 @@ def admit_primary(
     document = _scoped_json(package_raw)
     _require(type(document) is dict and type(document.get("schema_version")) is int)
     _require(document["schema_version"] == 1 and document.get("head_sha") == expected_head)
+    if transport_kind == "private_release_asset":
+        _require(
+            type(document.get("run_id")) is int
+            and document["run_id"] == expected_run_id
+            and type(document.get("run_attempt")) is int
+            and document["run_attempt"] == expected_run_attempt
+        )
     _require(document.get("setup_sha256") == installer_sha256)
     setup_bytes = _integer(document.get("setup_bytes"), 1, 2**31 - 1)
     _require(
@@ -682,10 +713,10 @@ def admit_primary(
     _require(document.get("payload_manifest_sha256") == manifest_sha256)
     return {
         "head_sha": expected_head,
+        "transport_kind": transport_kind,
         "run_id": expected_run_id,
         "run_attempt": expected_run_attempt,
-        "primary_artifact_id": expected_primary_artifact_id,
-        "setup_artifact_id": expected_setup_artifact_id,
+        **producer,
         "setup_sha256": installer_sha256,
         "setup_bytes": setup_bytes,
         "report_sha256": _scoped_digest(report_raw),
@@ -705,8 +736,12 @@ def verify_scoped(
     package: Path,
     expected_run_id: int,
     expected_run_attempt: int,
-    expected_primary_artifact_id: int,
-    expected_setup_artifact_id: int,
+    transport_kind: str = "github_actions_artifact",
+    expected_primary_artifact_id: int | None = None,
+    expected_setup_artifact_id: int | None = None,
+    expected_release_id: int | None = None,
+    expected_primary_asset_id: int | None = None,
+    expected_setup_asset_id: int | None = None,
 ) -> dict:
     """Admit only a separately observed clock journey plus its actual GUI companion."""
     binding = admit_primary(
@@ -717,8 +752,12 @@ def verify_scoped(
         installer_sha256=installer_sha256,
         expected_run_id=expected_run_id,
         expected_run_attempt=expected_run_attempt,
+        transport_kind=transport_kind,
         expected_primary_artifact_id=expected_primary_artifact_id,
         expected_setup_artifact_id=expected_setup_artifact_id,
+        expected_release_id=expected_release_id,
+        expected_primary_asset_id=expected_primary_asset_id,
+        expected_setup_asset_id=expected_setup_asset_id,
     )
     _, receipt = _scoped_xml(
         report,
@@ -782,8 +821,14 @@ def main():
     parser.add_argument("--package", type=Path)
     parser.add_argument("--expected-run-id", type=int)
     parser.add_argument("--expected-run-attempt", type=int)
+    parser.add_argument(
+        "--transport-kind", choices=("github_actions_artifact", "private_release_asset")
+    )
     parser.add_argument("--expected-primary-artifact-id", type=int)
     parser.add_argument("--expected-setup-artifact-id", type=int)
+    parser.add_argument("--expected-release-id", type=int)
+    parser.add_argument("--expected-primary-asset-id", type=int)
+    parser.add_argument("--expected-setup-asset-id", type=int)
     args = parser.parse_args()
     companions = {
         "primary_report": args.primary_report,
@@ -791,8 +836,12 @@ def main():
         "package": args.package,
         "expected_run_id": args.expected_run_id,
         "expected_run_attempt": args.expected_run_attempt,
+        "transport_kind": args.transport_kind,
         "expected_primary_artifact_id": args.expected_primary_artifact_id,
         "expected_setup_artifact_id": args.expected_setup_artifact_id,
+        "expected_release_id": args.expected_release_id,
+        "expected_primary_asset_id": args.expected_primary_asset_id,
+        "expected_setup_asset_id": args.expected_setup_asset_id,
     }
     if args.scope == "legacy":
         _require(all(value is None for value in companions.values()))
@@ -803,7 +852,19 @@ def main():
         )
         schema, lane = "1", "desktop-vm-clock"
     else:
-        _require(all(value is not None for value in companions.values()))
+        _require(
+            all(
+                companions[name] is not None
+                for name in (
+                    "primary_report",
+                    "primary_receipt",
+                    "package",
+                    "expected_run_id",
+                    "expected_run_attempt",
+                )
+            )
+        )
+        companions["transport_kind"] = args.transport_kind or "github_actions_artifact"
         receipt = verify_scoped(
             args.report,
             expected_head=args.expected_head,

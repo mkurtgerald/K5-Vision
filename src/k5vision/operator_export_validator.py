@@ -189,13 +189,23 @@ def decode(path: str) -> dict:
         raise ValueError
     import cv2
 
+    # Concurrent export preparations and restored-file checks each own a child.
+    # Do not let every decoder independently select all host CPU threads.
+    cv2.setNumThreads(1)
     capture = cv2.VideoCapture(
         str(file),
         cv2.CAP_FFMPEG,
-        [cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 1500, cv2.CAP_PROP_READ_TIMEOUT_MSEC, 1500],
+        [
+            cv2.CAP_PROP_OPEN_TIMEOUT_MSEC,
+            1500,
+            cv2.CAP_PROP_READ_TIMEOUT_MSEC,
+            1500,
+            cv2.CAP_PROP_N_THREADS,
+            1,
+        ],
     )
     try:
-        if not capture.isOpened():
+        if not capture.isOpened() or capture.get(cv2.CAP_PROP_N_THREADS) != 1:
             raise ValueError
         width = capture.get(cv2.CAP_PROP_FRAME_WIDTH)
         height = capture.get(cv2.CAP_PROP_FRAME_HEIGHT)

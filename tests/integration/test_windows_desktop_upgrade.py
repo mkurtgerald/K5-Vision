@@ -936,8 +936,17 @@ def test_native_windows_legacy_service_migration_and_manual_reversal(record_test
             "Manually reversed historical native client",
             process=old_app,
         )
+
+        def historical_backend_ready():
+            # Bind readiness to this newly launched historical owner's window,
+            # then its backend. A healthy listener alone can precede completion
+            # of the native startup task; do not race a single-use MFA request.
+            status = d._desktop_status(api, old_form)
+            diagnostic["manual_reversal_native_status"] = status
+            return status == "recording_running" and d._healthy(client, diagnostic)
+
         d._wait(
-            lambda: d._healthy(client, {}),
+            historical_backend_ready,
             "Historical original backend after service uninstall",
             timeout=60,
         )

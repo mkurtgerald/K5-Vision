@@ -57,7 +57,7 @@ def _xml(path, receipt, *, primary=False):
     ET.ElementTree(tree).write(path, encoding="utf-8", xml_declaration=True)
 
 
-def valid_scoped_evidence(root):
+def valid_scoped_evidence(root, *, transport_kind="github_actions_artifact"):
     """Synthetic validator inputs only; no native execution claim is made by this test."""
     root.mkdir(parents=True, exist_ok=True)
     setup_dir = root / "setup"
@@ -101,6 +101,20 @@ def valid_scoped_evidence(root):
         expected_primary_artifact_id=2001,
         expected_setup_artifact_id=2002,
     )
+    if transport_kind == "private_release_asset":
+        kwargs.pop("expected_primary_artifact_id")
+        kwargs.pop("expected_setup_artifact_id")
+        kwargs.update(
+            transport_kind=transport_kind,
+            expected_release_id=3001,
+            expected_primary_asset_id=4001,
+            expected_setup_asset_id=4002,
+        )
+        metadata = json.loads(package.read_bytes())
+        metadata.update(
+            run_id=kwargs["expected_run_id"], run_attempt=kwargs["expected_run_attempt"]
+        )
+        package.write_bytes(_bytes(metadata))
     binding = VERIFIER.admit_primary(**kwargs)
     clock = copy.deepcopy(LEGACY._receipt()["vm_clock"])
     clock["installer_sha256"] = setup_hash
@@ -428,3 +442,268 @@ def test_resealed_primary_must_still_prove_latest_full_gui_contract(tmp_path, fi
     bundle.kwargs["package"].with_name("desktop-windows-receipt.json").write_bytes(raw)
     with pytest.raises(ValueError):
         VERIFIER.admit_primary(**bundle.kwargs)
+
+
+def test_private_release_assets_have_explicit_provider_binding(tmp_path):
+    bundle = valid_scoped_evidence(tmp_path, transport_kind="private_release_asset")
+    assert _verify(bundle) == bundle.receipt
+    binding = bundle.receipt["primary_binding"]
+    assert binding["transport_kind"] == "private_release_asset"
+    assert binding["release_id"] == 3001
+    assert binding["primary_asset_id"] == 4001
+    assert binding["setup_asset_id"] == 4002
+    assert binding["run_id"] == 1001 and binding["run_attempt"] == 1
+    assert not {"primary_artifact_id", "setup_artifact_id"} & set(binding)
+    assert (
+        binding["report_sha256"]
+        == hashlib.sha256(bundle.kwargs["primary_report"].read_bytes()).hexdigest()
+    )
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("transport_kind", "github_actions_artifact"),
+        ("transport_kind", "other"),
+        ("expected_primary_artifact_id", 2001),
+        ("expected_setup_artifact_id", 2002),
+        ("expected_release_id", None),
+        ("expected_release_id", 0),
+        ("expected_release_id", True),
+        ("expected_primary_asset_id", -1),
+        ("expected_setup_asset_id", "4002"),
+        ("expected_setup_asset_id", 4001),
+        ("expected_run_id", 1002),
+        ("expected_run_attempt", 2),
+    ],
+)
+def test_private_provider_mixed_missing_or_foreign_ids_cannot_be_admitted(tmp_path, field, value):
+    bundle = valid_scoped_evidence(tmp_path, transport_kind="private_release_asset")
+    bundle.kwargs[field] = value
+    with pytest.raises(ValueError):
+        _verify(bundle)
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "transport_kind",
+        "release_id",
+        "primary_asset_id",
+        "setup_asset_id",
+        "run_id",
+        "run_attempt",
+        "setup_sha256",
+        "report_sha256",
+        "receipt_sha256",
+        "package_sha256",
+        "manifest_sha256",
+    ],
+)
+def test_private_binding_resealing_does_not_override_expected_provider_identity(tmp_path, field):
+    bundle = valid_scoped_evidence(tmp_path, transport_kind="private_release_asset")
+    old = bundle.receipt["primary_binding"][field]
+    bundle.receipt["primary_binding"][field] = old + 1 if type(old) is int else "c" * len(old)
+    with pytest.raises(ValueError):
+        _verify(bundle)
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("run_id", 1002),
+        ("run_attempt", 2),
+        ("run_id", True),
+        ("run_attempt", "1"),
+        ("run_id", None),
+    ],
+)
+def test_private_package_must_retain_actual_gui_producer(tmp_path, field, value):
+    bundle = valid_scoped_evidence(tmp_path, transport_kind="private_release_asset")
+    path = bundle.kwargs["package"]
+    metadata = json.loads(path.read_bytes())
+    metadata[field] = value
+    path.write_bytes(_bytes(metadata))
+    bundle.receipt["primary_binding"]["package_sha256"] = hashlib.sha256(
+        path.read_bytes()
+    ).hexdigest()
+    with pytest.raises(ValueError):
+        _verify(bundle)
+
+
+@pytest.mark.parametrize("path,value", CLOCK_MUTATIONS)
+def test_private_transport_preserves_every_original_clock_requirement(tmp_path, path, value):
+    bundle = valid_scoped_evidence(tmp_path, transport_kind="private_release_asset")
+    target = bundle.receipt
+    for key in path[:-1]:
+        target = target[key]
+    if value is LEGACY._MISSING:
+        del target[path[-1]]
+    else:
+        target[path[-1]] = value
+    with pytest.raises(ValueError):
+        _verify(bundle)
+
+
+@pytest.mark.parametrize("primary", [True, False])
+@pytest.mark.parametrize("fault", ["duplicate", "foreign", "skipped", "failure", "error"])
+def test_private_transport_retains_strict_gui_and_clock_xml_admission(tmp_path, primary, fault):
+    bundle = valid_scoped_evidence(tmp_path, transport_kind="private_release_asset")
+    path = bundle.kwargs["primary_report"] if primary else bundle.report
+    tree = ET.parse(path)
+    suite = tree.getroot().find("testsuite")
+    case = suite.find("testcase")
+    if fault == "duplicate":
+        suite.append(copy.deepcopy(case))
+    elif fault == "foreign":
+        case.set("name", "foreign_case")
+    else:
+        ET.SubElement(case, fault)
+    tree.write(path)
+    with pytest.raises(ValueError):
+        VERIFIER.verify_scoped(bundle.report, **bundle.kwargs)
+
+
+@pytest.mark.parametrize(
+    "file",
+    ["primary_report", "primary_receipt", "package", "Setup", "manifest", "packaged_receipt"],
+)
+def test_private_transport_requires_every_actual_companion_file(tmp_path, file):
+    bundle = valid_scoped_evidence(tmp_path, transport_kind="private_release_asset")
+    paths = {
+        **bundle.kwargs,
+        "Setup": bundle.kwargs["package"].with_name("K5VisionSetup.exe"),
+        "manifest": bundle.kwargs["package"].with_name("payload-manifest.json"),
+        "packaged_receipt": bundle.kwargs["package"].with_name("desktop-windows-receipt.json"),
+    }
+    paths[file].unlink()
+    with pytest.raises(ValueError):
+        _verify(bundle)
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "actual_recording_export",
+        "installed_worker_bundle_verified",
+        "stopped_same_setup_reinstall_preserves_profile",
+        "analytics_sampled_native_boxes",
+        "analytics_sampled_same_frame_overlay",
+        "analytics_sampled_canvas_cleared",
+        "settings_mfa_challenge",
+        "admin_live_media_revocation",
+    ],
+)
+def test_private_resealed_primary_must_prove_original_full_gui_contract(tmp_path, field):
+    bundle = valid_scoped_evidence(tmp_path, transport_kind="private_release_asset")
+    bundle.primary[field] = False
+    _xml(bundle.kwargs["primary_report"], bundle.primary, primary=True)
+    bundle.wrapper["receipt"] = bundle.primary
+    raw = _bytes(bundle.wrapper)
+    bundle.kwargs["primary_receipt"].write_bytes(raw)
+    bundle.kwargs["package"].with_name("desktop-windows-receipt.json").write_bytes(raw)
+    with pytest.raises(ValueError):
+        VERIFIER.admit_primary(**bundle.kwargs)
+
+
+def test_private_scoped_cli_uses_asset_fields_and_cannot_enter_legacy_scope(tmp_path):
+    bundle = valid_scoped_evidence(tmp_path, transport_kind="private_release_asset")
+    output = tmp_path / "private-accepted.json"
+    command = [
+        sys.executable,
+        str(ROOT / "scripts/verify_windows_vm_clock_receipt.py"),
+        str(bundle.report),
+        str(output),
+    ]
+    for key, value in bundle.kwargs.items():
+        command.extend(["--" + key.replace("_", "-"), str(value)])
+    assert not any("artifact" in item for item in command)
+    assert subprocess.run(command, capture_output=True, check=False).returncode != 0
+    assert not output.exists()
+    result = subprocess.run(
+        command + ["--scope", "vm-clock-dedicated"], capture_output=True, check=False
+    )
+    assert result.returncode == 0, result.stderr
+    envelope = json.loads(output.read_bytes())
+    assert envelope["receipt"] == bundle.receipt
+    assert envelope["lane"] == "desktop-vm-clock-scoped"
+
+
+def _transport_inputs(environment):
+    source = ROOT / "tests/integration/test_windows_vm_clock_qualification.py"
+    tree = ast.parse(source.read_text())
+    helper = next(
+        node
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef) and node.name == "_primary_transport_inputs"
+    )
+    namespace = {"re": __import__("re")}
+    exec(compile(ast.Module(body=[helper], type_ignores=[]), str(source), "exec"), namespace)
+    return namespace[helper.name](environment)
+
+
+def _private_environment():
+    return {
+        "K5_VM_CLOCK_PRIMARY_TRANSPORT_KIND": "private_release_asset",
+        "K5_VM_CLOCK_PRIMARY_RELEASE_ID": "3001",
+        "K5_VM_CLOCK_PRIMARY_ASSET_ID": "4001",
+        "K5_VM_CLOCK_SETUP_ASSET_ID": "4002",
+    }
+
+
+def test_dedicated_private_environment_uses_only_actual_asset_identity_fields():
+    assert _transport_inputs(_private_environment()) == {
+        "transport_kind": "private_release_asset",
+        "expected_release_id": 3001,
+        "expected_primary_asset_id": 4001,
+        "expected_setup_asset_id": 4002,
+    }
+    assert _transport_inputs(
+        {"K5_VM_CLOCK_PRIMARY_ARTIFACT_ID": "2001", "K5_VM_CLOCK_SETUP_ARTIFACT_ID": "2002"}
+    ) == {
+        "transport_kind": "github_actions_artifact",
+        "expected_primary_artifact_id": 2001,
+        "expected_setup_artifact_id": 2002,
+    }
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("K5_VM_CLOCK_PRIMARY_TRANSPORT_KIND", "other"),
+        ("K5_VM_CLOCK_PRIMARY_TRANSPORT_KIND", True),
+        ("K5_VM_CLOCK_PRIMARY_RELEASE_ID", None),
+        ("K5_VM_CLOCK_PRIMARY_ASSET_ID", "0"),
+        ("K5_VM_CLOCK_PRIMARY_ASSET_ID", "04001"),
+        ("K5_VM_CLOCK_PRIMARY_ASSET_ID", " 4001"),
+        ("K5_VM_CLOCK_PRIMARY_ASSET_ID", "-1"),
+        ("K5_VM_CLOCK_PRIMARY_ASSET_ID", "1.0"),
+        ("K5_VM_CLOCK_PRIMARY_ASSET_ID", "9223372036854775808"),
+        ("K5_VM_CLOCK_PRIMARY_ASSET_ID", 4001),
+        ("K5_VM_CLOCK_SETUP_ASSET_ID", True),
+        ("K5_VM_CLOCK_PRIMARY_ARTIFACT_ID", "2001"),
+        ("K5_VM_CLOCK_SETUP_ARTIFACT_ID", ""),
+    ],
+)
+def test_incomplete_or_mixed_dedicated_private_environment_fails_before_install(field, value):
+    environment = _private_environment()
+    environment[field] = value
+    with pytest.raises(ValueError):
+        _transport_inputs(environment)
+
+
+def test_private_environment_cannot_implicitly_claim_actions_artifact_transport():
+    environment = _private_environment()
+    del environment["K5_VM_CLOCK_PRIMARY_TRANSPORT_KIND"]
+    with pytest.raises(ValueError):
+        _transport_inputs(environment)
+
+
+@pytest.mark.parametrize(
+    "field", ["expected_release_id", "expected_primary_asset_id", "expected_setup_asset_id"]
+)
+def test_actions_artifact_branch_refuses_private_provider_identity_fields(tmp_path, field):
+    bundle = valid_scoped_evidence(tmp_path)
+    bundle.kwargs[field] = 3001
+    with pytest.raises(ValueError):
+        _verify(bundle)

@@ -41,6 +41,8 @@ def test_nonseekable_fragmented_recording_falls_back_to_real_timestamp(monkeypat
             return True
 
         def get(self, key):
+            if key == 70:
+                return 1
             if key == 3:
                 return 320
             if key == 4:
@@ -71,6 +73,8 @@ def test_nonseekable_fragmented_recording_falls_back_to_real_timestamp(monkeypat
     capture = Capture()
     cv2 = SimpleNamespace(
         CAP_FFMPEG=1900,
+        CAP_PROP_N_THREADS=70,
+        setNumThreads=lambda count: None,
         CAP_PROP_OPEN_TIMEOUT_MSEC=53,
         CAP_PROP_READ_TIMEOUT_MSEC=54,
         CAP_PROP_FRAME_WIDTH=3,
@@ -95,7 +99,7 @@ def test_unreadable_fragment_never_fabricates_a_frame_or_timestamp(monkeypatch):
             return True
 
         def get(self, key):
-            return {3: 320, 4: 240, 7: 150, 5: 15}[key]
+            return {3: 320, 4: 240, 7: 150, 5: 15, 70: 1}[key]
 
         def set(self, key, value):
             return False
@@ -108,6 +112,8 @@ def test_unreadable_fragment_never_fabricates_a_frame_or_timestamp(monkeypatch):
 
     cv2 = SimpleNamespace(
         CAP_FFMPEG=1900,
+        CAP_PROP_N_THREADS=70,
+        setNumThreads=lambda count: None,
         CAP_PROP_OPEN_TIMEOUT_MSEC=53,
         CAP_PROP_READ_TIMEOUT_MSEC=54,
         CAP_PROP_FRAME_WIDTH=3,
@@ -141,6 +147,8 @@ def test_fragment_decoder_reopens_unchanged_snapshot_after_unusable_rewind(monke
             return True
 
         def get(self, key):
+            if key == 70:
+                return 1
             if key == 3:
                 return 320
             if key == 4:
@@ -170,11 +178,13 @@ def test_fragment_decoder_reopens_unchanged_snapshot_after_unusable_rewind(monke
     def open_capture(path, backend, options):
         assert path == "private-snapshot.mp4"
         assert backend == 1900
-        assert options == [53, 1500, 54, 1500]
+        assert options == [53, 1500, 54, 1500, 70, 1]
         return Capture()
 
     cv2 = SimpleNamespace(
         CAP_FFMPEG=1900,
+        CAP_PROP_N_THREADS=70,
+        setNumThreads=lambda count: None,
         CAP_PROP_OPEN_TIMEOUT_MSEC=53,
         CAP_PROP_READ_TIMEOUT_MSEC=54,
         CAP_PROP_FRAME_WIDTH=3,

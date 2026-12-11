@@ -20,13 +20,23 @@ def _recorder_inference_threads() -> int:
 def decode(path: str):
     import cv2
 
+    # This owned recording worker shares the host with recording and the UI.
+    # Bound both OpenCV transforms and the separate FFmpeg decoder pool.
+    cv2.setNumThreads(1)
     capture = cv2.VideoCapture(
         path,
         cv2.CAP_FFMPEG,
-        [cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 1500, cv2.CAP_PROP_READ_TIMEOUT_MSEC, 1500],
+        [
+            cv2.CAP_PROP_OPEN_TIMEOUT_MSEC,
+            1500,
+            cv2.CAP_PROP_READ_TIMEOUT_MSEC,
+            1500,
+            cv2.CAP_PROP_N_THREADS,
+            1,
+        ],
     )
     try:
-        if not capture.isOpened():
+        if not capture.isOpened() or capture.get(cv2.CAP_PROP_N_THREADS) != 1:
             return None
         width = capture.get(cv2.CAP_PROP_FRAME_WIDTH)
         height = capture.get(cv2.CAP_PROP_FRAME_HEIGHT)
@@ -70,10 +80,18 @@ def decode(path: str):
                 capture = cv2.VideoCapture(
                     path,
                     cv2.CAP_FFMPEG,
-                    [cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 1500, cv2.CAP_PROP_READ_TIMEOUT_MSEC, 1500],
+                    [
+                        cv2.CAP_PROP_OPEN_TIMEOUT_MSEC,
+                        1500,
+                        cv2.CAP_PROP_READ_TIMEOUT_MSEC,
+                        1500,
+                        cv2.CAP_PROP_N_THREADS,
+                        1,
+                    ],
                 )
                 if (
                     not capture.isOpened()
+                    or capture.get(cv2.CAP_PROP_N_THREADS) != 1
                     or capture.get(cv2.CAP_PROP_FRAME_WIDTH) != width
                     or capture.get(cv2.CAP_PROP_FRAME_HEIGHT) != height
                 ):
