@@ -60,6 +60,7 @@ _BUILD_PHASES = frozenset(
         "dependency_install",
         "product_wheel_build",
         "product_wheel_install",
+        "runtime_development_prune",
         "operator_web_assets",
         "cpp_runtime",
         "person_model_manifest",
@@ -951,6 +952,157 @@ def preflight_inputs(args: argparse.Namespace, donors: dict) -> dict[str, str]:
     return backend
 
 
+_OPENVINO_DEVELOPMENT_ROOTS = ("openvino/include", "openvino/cmake", "openvino/lib")
+_OPENVINO_DEVELOPMENT_WHEEL = {
+    "bytes": 75818370,
+    "sha256": "b686302a47abf7c87b48cb265b3a894f787a1b6380f4ab9f5a511de838ba3c64",
+}
+_OPENVINO_DEVELOPMENT_CATALOG_SHA256 = (
+    "c1fc216377aeda401572dca83f7eaa6131e879a651b82e967689d57155c8bfb9"
+)
+
+
+def _openvino_development_catalog(wheel: Path) -> list[dict]:
+    """Admit the audited C/C++ headers and build metadata in one exact wheel."""
+    admit(wheel, _OPENVINO_DEVELOPMENT_WHEEL)
+    rows = []
+    extensions = {
+        "openvino/include": {".h", ".hpp"},
+        "openvino/cmake": {".cmake"},
+        "openvino/lib": {".cmake", ".pc"},
+    }
+    with ZipFile(wheel) as archive:
+        for item in archive.infolist():
+            if item.is_dir():
+                continue
+            scope = next(
+                (
+                    root
+                    for root in _OPENVINO_DEVELOPMENT_ROOTS
+                    if item.filename.startswith(root + "/")
+                ),
+                None,
+            )
+            if scope is None:
+                continue
+            path = PurePosixPath(item.filename)
+            if (
+                path.suffix not in extensions[scope]
+                or any(part in {"", ".", ".."} for part in item.filename.split("/"))
+                or "\\" in item.filename
+            ):
+                raise ValueError("OpenVINO development scope differs")
+            raw = archive.read(item)
+            rows.append(
+                {
+                    "path": item.filename,
+                    "bytes": len(raw),
+                    "sha256": hashlib.sha256(raw).hexdigest(),
+                }
+            )
+    rows.sort(key=lambda row: row["path"])
+    encoded = json.dumps(rows, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    if (
+        len(rows) != 653
+        or sum(row["bytes"] for row in rows) != 3278678
+        or hashlib.sha256(encoded).hexdigest() != _OPENVINO_DEVELOPMENT_CATALOG_SHA256
+    ):
+        raise ValueError("OpenVINO development catalog differs")
+    return rows
+
+
+def _remove_checked_development_files(site_packages: Path, rows: list[dict]) -> None:
+    """Verify the complete selected subtrees before removing any owned file."""
+    import stat
+
+    root = site_packages.absolute()
+    expected = {row["path"]: row for row in rows}
+    if (
+        not expected
+        or len(expected) != len(rows)
+        or len({path.casefold() for path in expected}) != len(expected)
+    ):
+        raise ValueError("Development file inventory differs")
+    directories = set(_OPENVINO_DEVELOPMENT_ROOTS)
+    for relative in expected:
+        parts = relative.split("/")
+        if (
+            any(part in {"", ".", ".."} for part in parts)
+            or "\\" in relative
+            or not any(
+                relative.startswith(scope + "/")
+                for scope in _OPENVINO_DEVELOPMENT_ROOTS
+            )
+        ):
+            raise ValueError("Development file path refused")
+        directories.update(
+            str(parent)
+            for parent in PurePosixPath(relative).parents
+            if str(parent) not in {".", "openvino"}
+        )
+
+    def ordinary(path, directory):
+        info = path.lstat()
+        if (
+            path.is_symlink()
+            or getattr(info, "st_file_attributes", 0) & 0x400
+            or not (
+                stat.S_ISDIR(info.st_mode)
+                if directory
+                else stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+            )
+        ):
+            raise ValueError("Aliased development file refused")
+        return info
+
+    ordinary(root, True)
+    ordinary(root / "openvino", True)
+    observed, observed_directories = set(), set()
+    for scope in _OPENVINO_DEVELOPMENT_ROOTS:
+        ordinary(root / scope, True)
+        for directory, names, files in os.walk(root / scope, followlinks=False):
+            relative = Path(directory).relative_to(root).as_posix()
+            ordinary(Path(directory), True)
+            if relative not in directories:
+                raise ValueError("Unlisted development directory refused")
+            observed_directories.add(relative)
+            for name in names:
+                ordinary(Path(directory) / name, True)
+            for name in files:
+                path = Path(directory) / name
+                relative = path.relative_to(root).as_posix()
+                info = ordinary(path, False)
+                row = expected.get(relative)
+                if (
+                    row is None
+                    or info.st_size != row["bytes"]
+                    or digest(path) != row["sha256"]
+                ):
+                    raise ValueError("Development file content differs")
+                observed.add(relative)
+    if observed != set(expected):
+        raise ValueError("Development file inventory differs")
+    for relative in sorted(expected):
+        (root / relative).unlink()
+    for relative in sorted(
+        observed_directories, key=lambda path: (-len(path.split("/")), path)
+    ):
+        (root / relative).rmdir()
+
+
+def prune_openvino_development_files(site_packages: Path, wheel: Path) -> dict:
+    rows = _openvino_development_catalog(wheel)
+    _remove_checked_development_files(site_packages, rows)
+    return {
+        "component": "OpenVINO 2026.3.1",
+        "scope": "C/C++ development headers and build metadata only",
+        "source_wheel_sha256": _OPENVINO_DEVELOPMENT_WHEEL["sha256"],
+        "removed_files": len(rows),
+        "removed_bytes": sum(row["bytes"] for row in rows),
+        "removed_inventory_sha256": _OPENVINO_DEVELOPMENT_CATALOG_SHA256,
+    }
+
+
 def compile_sealed_bytecode(site_packages: Path) -> dict:
     """Ship checked-source bytecode, never a native model or inference cache."""
     import importlib.util
@@ -1122,6 +1274,11 @@ def build(args: argparse.Namespace) -> None:
         scripts = site_packages / name
         if scripts.exists():
             shutil.rmtree(scripts)
+    phase("runtime_development_prune")
+    openvino_wheel = next(pin for pin in donors["wheels"] if pin["name"] == "openvino")
+    runtime_exclusions = prune_openvino_development_files(
+        site_packages, wheels / openvino_wheel["filename"]
+    )
     phase("operator_web_assets")
     admit_operator_web_assets(site_packages)
     cpp_runtime = provision_cpp_runtime(payload, donors["cpp_runtime"])
@@ -1189,6 +1346,7 @@ def build(args: argparse.Namespace) -> None:
                 "build_network_required": False,
                 "offline_dependency_store": True,
                 "sealed_python_bytecode": bytecode,
+                "runtime_development_files_excluded": runtime_exclusions,
                 "build_backend": build_backend,
                 "onvif_camera_onboarding": True,
                 "direct_rtsp_enrollment": True,
