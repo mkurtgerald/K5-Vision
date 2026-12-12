@@ -32,6 +32,124 @@ pytestmark = pytest.mark.skipif(
     reason="Upgrade rollback requires actual Windows and both exactly admitted Setups",
 )
 SYSTEM_SID = bytes.fromhex("010100000000000512000000")
+_FAILURE_TYPES = {
+    "AssertionError",
+    "RuntimeError",
+    "OSError",
+    "ValueError",
+    "TimeoutExpired",
+    "TimeoutError",
+    "Failed",
+    "AccessDenied",
+    "NoSuchProcess",
+    "ProcessLookupError",
+}
+
+
+def _rollback_failure_kind(error):
+    name = type(error).__name__
+    return name if name in _FAILURE_TYPES else "Other"
+
+
+def _rollback_failure_frames(error):
+    """Retain fixed source locations, never messages, locals or native values."""
+    here = Path(__file__).resolve()
+    locations = {
+        here: {
+            "test_native_windows_failed_upgrade_and_interrupted_setup_recovery",
+            "_qualify_native_rollback",
+            "_bad_upgrade",
+            "__init__",
+            "terminate",
+            "wait",
+            "pause",
+            "resume",
+            "close",
+            "_actor",
+            "_recovery_authority",
+            "_journal",
+            "_shared_bytes",
+            "_ordinary",
+            "_state",
+            "_scm",
+            "_app_inventory",
+            "_registry_hash",
+            "observe_actor",
+            "accepted_pending_write",
+        },
+        here.with_name("windows_process_identity.py"): {
+            "details",
+            "birth",
+            "_handle_birth",
+            "_handle_creation",
+            "descendants",
+            "parents",
+            "_verify_console_parent",
+            "admit_console_host",
+        },
+        here.with_name("test_windows_desktop_app.py"): {
+            "_wait",
+            "_require",
+            "_install_gui",
+            "_attach_installed_service",
+            "_service_control",
+            "_wait_owned_cleanup",
+            "_admit_service",
+            "_snapshot",
+            "snapshot",
+            "finish",
+            "click",
+            "post_click",
+            "control",
+            "message",
+        },
+        here.with_name("windows_service_acceptance.py"): {
+            "_query",
+            "status",
+            "configuration",
+            "processes",
+            "direct_children",
+            "observe",
+        },
+    }
+    chain, pending, seen = [], [("current", 0, error)], set()
+    while pending and len(chain) < 3:
+        relation, depth, current_error = pending.pop(0)
+        if id(current_error) in seen:
+            continue
+        seen.add(id(current_error))
+        frames = []
+        trace = current_error.__traceback__
+        while trace is not None:
+            code = trace.tb_frame.f_code
+            # Compare lexical filenames only: resolving an untrusted traceback
+            # path could itself access an unrelated directory or network share.
+            filename = Path(code.co_filename)
+            if code.co_name in locations.get(filename, set()):
+                frames.append(
+                    {
+                        "file": filename.name,
+                        "function": code.co_name,
+                        "line": min(10000, max(1, trace.tb_lineno)),
+                    }
+                )
+                frames = frames[-4:]
+            trace = trace.tb_next
+        chain.append(
+            {
+                "relation": relation,
+                "depth": depth,
+                "failure_type": _rollback_failure_kind(current_error),
+                "frames": frames,
+            }
+        )
+        for label, following in (
+            ("cause", current_error.__cause__),
+            ("context", current_error.__context__),
+        ):
+            if following is not None and id(following) not in seen:
+                pending.append((label, min(2, depth + 1), following))
+    return chain
 
 
 def _helpers(name):
@@ -410,7 +528,12 @@ def _recovery_authority(upgrade_root):
     root = ET.fromstring(raw)
     ns = {"t": "http://schemas.microsoft.com/windows/2004/02/mit/task"}
     assert root.findtext("t:Principals/t:Principal/t:UserId", namespaces=ns) == "S-1-5-18"
-    assert root.findtext("t:Principals/t:Principal/t:LogonType", namespaces=ns) == "ServiceAccount"
+    # Task Scheduler omits this optional XML field for SYSTEM. Native task
+    # admission still requires COM logon type 5 and a SYSTEM/Session 0 actor.
+    assert root.findtext("t:Principals/t:Principal/t:LogonType", namespaces=ns) in {
+        None,
+        "ServiceAccount",
+    }
     assert root.findtext("t:Principals/t:Principal/t:RunLevel", namespaces=ns) == "HighestAvailable"
     assert root.find("t:Triggers/t:BootTrigger", ns) is not None
     assert len(root.findall("t:Triggers/*", ns)) == 2
@@ -579,7 +702,12 @@ def _bad_upgrade(
                     for identity in identities:
                         if identity == owner_pin.identity:
                             continue
-                        details = cohort.native.details(identity)
+                        try:
+                            details = cohort.native.details(identity)
+                        except ProcessLookupError:
+                            # This is only a snapshot candidate. Discard it;
+                            # a positively verified start guard is still required.
+                            continue
                         if (
                             details["parent_pid"] != owner_pin.identity[0]
                             or Path(details["image"]).resolve()
@@ -1231,23 +1359,10 @@ def test_native_windows_failed_upgrade_and_interrupted_setup_recovery(record_tes
             "interruption_recovery",
             "retained_playback_export",
         }
-        kind = type(error).__name__
         note = {
             "stage": diagnostic["stage"] if diagnostic["stage"] in allowed else "other",
-            "failure_type": kind
-            if kind
-            in {
-                "AssertionError",
-                "RuntimeError",
-                "OSError",
-                "ValueError",
-                "TimeoutExpired",
-                "TimeoutError",
-                "Failed",
-                "AccessDenied",
-                "NoSuchProcess",
-            }
-            else "Other",
+            "failure_type": _rollback_failure_kind(error),
+            "source_frames": _rollback_failure_frames(error),
         }
         record_testsuite_property(
             "update_rollback_windows_failure", json.dumps(note, sort_keys=True)
