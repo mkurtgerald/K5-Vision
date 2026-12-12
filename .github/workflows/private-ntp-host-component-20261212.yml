@@ -1,0 +1,84 @@
+name: K5 private native PS5 SNTP host-component diagnostic
+on:
+  push:
+    branches: [codex/private-ntp-host-component-20261212]
+    paths: [.github/ntp-host-component/**, .github/workflows/private-ntp-host-component-20261212.yml]
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: k5-private-ntp-host-component-20261212
+  cancel-in-progress: false
+env:
+  K5_PRIVATE_DRAFT_USER_APPROVED: 'yes'
+  GH_TOKEN: ${{ github.token }}
+  GITHUB_TOKEN: ${{ github.token }}
+jobs:
+  native-host-component:
+    if: ${{ github.repository == 'mkurtgerald/K5-Vision' && github.ref == 'refs/heads/codex/private-ntp-host-component-20261212' && github.event_name == 'push' }}
+    runs-on: windows-2025
+    timeout-minutes: 10
+    outputs:
+      proof_id: ${{ steps.native.outputs.proof_id }}
+      proof_bytes: ${{ steps.native.outputs.proof_bytes }}
+      proof_sha256: ${{ steps.native.outputs.proof_sha256 }}
+      producer_attempt: ${{ steps.native.outputs.producer_attempt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            /.gitattributes
+            /.github/ntp-host-component/
+            /.github/private-transfer/private_transfer.py
+            /.github/private-beta-proposal/draft_transport.py
+            /.github/input-reconstruction/gates/boot_upgrade/
+          sparse-checkout-cone-mode: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 4fc91f183ead44d539ed7ee730e647e00db52f4a
+          path: product-source
+          persist-credentials: false
+          sparse-checkout: |
+            /tests/integration/windows_time_configuration.py
+            /tests/integration/windows_vm_clock.py
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with:
+          python-version: '3.12.10'
+      - name: Exercise frozen host and strict BOM candidate in native PS5; no guest or sync claim
+        id: native
+        env:
+          K5_COMPONENT_WORK: ${{ runner.temp }}/k5-ntp-host-${{ github.run_id }}-attempt-${{ github.run_attempt }}
+        shell: pwsh
+        run: |
+          & python .github/ntp-host-component/run_component.py run --work $env:K5_COMPONENT_WORK --gates .github/input-reconstruction/gates/boot_upgrade --product product-source
+          if ($LASTEXITCODE -ne 0) {throw 'Native host component diagnostic failed; private proof retained when possible'}
+  index-private-proof:
+    if: ${{ always() && !cancelled() && needs.native-host-component.outputs.proof_id != '' }}
+    needs: native-host-component
+    runs-on: windows-2025
+    timeout-minutes: 5
+    env:
+      K5_COMPONENT_ASSET_ID: ${{ needs.native-host-component.outputs.proof_id }}
+      K5_COMPONENT_ASSET_BYTES: ${{ needs.native-host-component.outputs.proof_bytes }}
+      K5_COMPONENT_ASSET_SHA256: ${{ needs.native-host-component.outputs.proof_sha256 }}
+      K5_COMPONENT_PRODUCER_ATTEMPT: ${{ needs.native-host-component.outputs.producer_attempt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            /.github/ntp-host-component/
+            /.github/private-transfer/private_transfer.py
+            /.github/private-beta-proposal/draft_transport.py
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with:
+          python-version: '3.12.10'
+      - shell: pwsh
+        run: |
+          & python .github/ntp-host-component/run_component.py index
+          if ($LASTEXITCODE -ne 0) {throw 'Private host component proof index failed'}
