@@ -410,7 +410,12 @@ def _recovery_authority(upgrade_root):
     root = ET.fromstring(raw)
     ns = {"t": "http://schemas.microsoft.com/windows/2004/02/mit/task"}
     assert root.findtext("t:Principals/t:Principal/t:UserId", namespaces=ns) == "S-1-5-18"
-    assert root.findtext("t:Principals/t:Principal/t:LogonType", namespaces=ns) == "ServiceAccount"
+    # Task Scheduler omits this optional XML field for SYSTEM. Native task
+    # admission still requires COM logon type 5 and a SYSTEM/Session 0 actor.
+    assert root.findtext("t:Principals/t:Principal/t:LogonType", namespaces=ns) in {
+        None,
+        "ServiceAccount",
+    }
     assert root.findtext("t:Principals/t:Principal/t:RunLevel", namespaces=ns) == "HighestAvailable"
     assert root.find("t:Triggers/t:BootTrigger", ns) is not None
     assert len(root.findall("t:Triggers/*", ns)) == 2
