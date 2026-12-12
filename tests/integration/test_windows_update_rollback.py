@@ -927,7 +927,15 @@ def _qualify_native_rollback(record_testsuite_property, diagnostic):
             },
         )
         codes = confirmed["recovery_codes"]
-        service_test._factor_login(client, username, password, codes[0])
+        # MFA confirmation revokes the browser's original session. Authenticate
+        # through the visible GUI and share that session with the API observer.
+        signed_in = settings._mfa_login(
+            page,
+            client.origin,
+            {"username": username, "password": password, "id": administrator_id},
+            codes[0],
+        )
+        client.token = signed_in["session_token"]
         service_test._growth(service, desktop, profile, client, camera_id, minimum_seconds=8)
         helpers._stop_owned(generated[-1])
         closed = desktop._wait(

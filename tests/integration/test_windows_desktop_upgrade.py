@@ -652,6 +652,10 @@ def test_native_windows_legacy_service_migration_and_manual_reversal(record_test
         old_export = parent / "historical actual export.mp4"
         assert browser_helpers._download_recording(page, ffprobe, old_export, helpers, "red") >= 8
         exports_before = _export_hashes(profile)
+        context.close()
+        context = page = None
+        browser.close()
+        browser = None
         enrollment = client.json(
             "/api/v1/operator/security/mfa/enroll",
             method="POST",
@@ -669,10 +673,6 @@ def test_native_windows_legacy_service_migration_and_manual_reversal(record_test
         assert len(recovery) >= 6
         service_test._factor_login(client, username, password, recovery[0])
         before = _retained(client, profile)
-        context.close()
-        context = page = None
-        browser.close()
-        browser = None
         d._stop_app(old_app, old_form, api, cohort)
         old_app = None
         old_security = _security(profile)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 from contextlib import contextmanager
@@ -702,6 +703,38 @@ def test_mfa_first_factor_never_opens_workspace_and_cancel_clears_challenge(work
         page.locator("#mfa-sign-in-submit").click()
         page.locator("#workspace").wait_for(state="visible")
         assert page.locator("#mfa-sign-in-code").input_value() == ""
+
+
+def test_installed_mfa_helper_restores_visible_camera_wall_after_session_revocation(workspace):
+    source = Path(__file__).parents[1] / "integration/installed_settings_acceptance.py"
+    spec = importlib.util.spec_from_file_location("rollback_browser_settings", source)
+    settings = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(settings)
+    with workspace() as (page, state, _):
+        # Model the server's deliberate session revocation after MFA is enabled.
+        state["reject_session"] = True
+        page.locator("#refresh-cameras").click()
+        page.locator("#sign-in").wait_for(state="visible")
+        assert page.locator("#wall-tab").is_hidden()
+        state.update(reject_session=False, mfa_enabled=True, mfa_login=True)
+        result = settings._mfa_login(
+            page,
+            "http://k5.test",
+            {
+                "username": "fixture-admin",
+                "password": "generated-password-0123456789",
+                "id": _ADMIN,
+            },
+            "123456",
+        )
+        assert 32 <= len(result["session_token"]) <= 128
+        assert page.locator("#wall-tab").is_visible()
+        page.locator("#wall-tab").click()
+        page.locator("#wall-panel").wait_for(state="visible")
+        assert any(
+            method == "POST" and path == "/api/v1/auth/mfa" and body["code"] == "123456"
+            for method, path, body, _ in state["requests"]
+        )
 
 
 def test_mfa_setup_displays_recovery_once_then_reauthenticates(workspace):
