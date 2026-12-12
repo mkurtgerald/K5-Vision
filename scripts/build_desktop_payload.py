@@ -1029,10 +1029,7 @@ def _remove_checked_development_files(site_packages: Path, rows: list[dict]) -> 
         if (
             any(part in {"", ".", ".."} for part in parts)
             or "\\" in relative
-            or not any(
-                relative.startswith(scope + "/")
-                for scope in _OPENVINO_DEVELOPMENT_ROOTS
-            )
+            or not any(relative.startswith(scope + "/") for scope in _OPENVINO_DEVELOPMENT_ROOTS)
         ):
             raise ValueError("Development file path refused")
         directories.update(
@@ -1073,20 +1070,14 @@ def _remove_checked_development_files(site_packages: Path, rows: list[dict]) -> 
                 relative = path.relative_to(root).as_posix()
                 info = ordinary(path, False)
                 row = expected.get(relative)
-                if (
-                    row is None
-                    or info.st_size != row["bytes"]
-                    or digest(path) != row["sha256"]
-                ):
+                if row is None or info.st_size != row["bytes"] or digest(path) != row["sha256"]:
                     raise ValueError("Development file content differs")
                 observed.add(relative)
     if observed != set(expected):
         raise ValueError("Development file inventory differs")
     for relative in sorted(expected):
         (root / relative).unlink()
-    for relative in sorted(
-        observed_directories, key=lambda path: (-len(path.split("/")), path)
-    ):
+    for relative in sorted(observed_directories, key=lambda path: (-len(path.split("/")), path)):
         (root / relative).rmdir()
 
 
@@ -1103,7 +1094,74 @@ def prune_openvino_development_files(site_packages: Path, wheel: Path) -> dict:
     }
 
 
-def compile_sealed_bytecode(site_packages: Path) -> dict:
+_NUMPY_TEST_WHEEL_SHA256 = "c1f9540be57940698ed329904db803cf7a402f3fc200bfe599334c9bd84a40b2"
+_NUMPY_TEST_WHEEL_BYTES = 12614190
+_NUMPY_TEST_SOURCE_COUNT = 233
+_NUMPY_TEST_SOURCE_BYTES = 4635312
+_NUMPY_TEST_SOURCE_CATALOG_SHA256 = (
+    "e2760073c2d26e7fa702259313fd1185966130c7e17f950b59d804c9a59443fc"
+)
+
+
+def _numpy_test_precompile_exclusions(root: Path, sources: list[Path], wheel: Path) -> set[Path]:
+    """Omit only audited generated caches; retain every upstream source file."""
+    import stat
+
+    info = wheel.lstat()
+    if (
+        not stat.S_ISREG(info.st_mode)
+        or wheel.is_symlink()
+        or getattr(info, "st_file_attributes", 0) & 0x400
+        or info.st_size != _NUMPY_TEST_WHEEL_BYTES
+        or digest(wheel) != _NUMPY_TEST_WHEEL_SHA256
+    ):
+        raise ValueError("Pinned NumPy cache source wheel differs")
+    rows = []
+    with ZipFile(wheel) as archive:
+        entries = archive.infolist()
+        if len({entry.filename for entry in entries}) != len(entries):
+            raise ValueError("Duplicate NumPy wheel member refused")
+        for entry in entries:
+            name = entry.filename
+            relative = PurePosixPath(name)
+            if (
+                name.startswith("numpy/")
+                and any(part in {"tests", "test"} for part in relative.parts)
+                and name.endswith(".py")
+                and not entry.is_dir()
+            ):
+                if (
+                    relative.is_absolute()
+                    or str(relative) != name
+                    or ".." in relative.parts
+                    or "\\" in name
+                    or ":" in name
+                    or entry.file_size > 2 * 1024**2
+                ):
+                    raise ValueError("NumPy test source path differs")
+                raw = archive.read(entry)
+                rows.append(
+                    {"path": name, "bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}
+                )
+    rows.sort(key=lambda row: row["path"])
+    catalog = json.dumps(rows, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    if (
+        len(rows) != _NUMPY_TEST_SOURCE_COUNT
+        or sum(row["bytes"] for row in rows) != _NUMPY_TEST_SOURCE_BYTES
+        or hashlib.sha256(catalog).hexdigest() != _NUMPY_TEST_SOURCE_CATALOG_SHA256
+    ):
+        raise ValueError("Audited NumPy test source catalog differs")
+    admitted = {path.relative_to(root).as_posix(): path for path in sources}
+    omitted = set()
+    for row in rows:
+        path = admitted.get(row["path"])
+        if path is None or path.stat().st_size != row["bytes"] or digest(path) != row["sha256"]:
+            raise ValueError("Installed NumPy test source differs")
+        omitted.add(path)
+    return omitted
+
+
+def compile_sealed_bytecode(site_packages: Path, *, numpy_wheel: Path | None = None) -> dict:
     """Ship checked-source bytecode, never a native model or inference cache."""
     import importlib.util
     import py_compile
@@ -1139,7 +1197,14 @@ def compile_sealed_bytecode(site_packages: Path) -> dict:
                 sources.append(path)
     if not sources or len(sources) > 10000:
         raise ValueError("Bytecode source inventory exceeds bound")
-    for source in sorted(sources):
+    # The complete tree above is admitted even for sources whose optional cache
+    # is omitted. No alias, preexisting bytecode, or size check is bypassed.
+    omitted = (
+        _numpy_test_precompile_exclusions(root, sources, numpy_wheel)
+        if numpy_wheel is not None
+        else set()
+    )
+    for source in sorted(set(sources) - omitted):
         target = Path(importlib.util.cache_from_source(str(source), optimization=""))
         target.parent.mkdir(exist_ok=True)
         if target.exists() or target.is_symlink():
@@ -1166,6 +1231,11 @@ def compile_sealed_bytecode(site_packages: Path) -> dict:
         "optimization": 0,
         "source_files": len(sources),
         "source_bytes": total,
+        "compiled_source_files": len(sources) - len(omitted),
+        "omitted_test_caches": len(omitted),
+        "omitted_test_source_catalog_sha256": (
+            _NUMPY_TEST_SOURCE_CATALOG_SHA256 if omitted else None
+        ),
     }
 
 
@@ -1335,7 +1405,8 @@ def build(args: argparse.Namespace) -> None:
         + (runtime / "LICENSE.txt").read_bytes()
     )
     phase("sealed_bytecode")
-    bytecode = compile_sealed_bytecode(site_packages)
+    numpy_wheel = next(pin for pin in donors["wheels"] if pin["name"] == "numpy")
+    bytecode = compile_sealed_bytecode(site_packages, numpy_wheel=wheels / numpy_wheel["filename"])
     phase("dependency_inventory")
     (payload / "dependency-inventory.json").write_text(
         json.dumps(

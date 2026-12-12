@@ -441,7 +441,15 @@ def _journal(upgrade_root, metadata, *, guard_sha256=None):
     path = upgrade_root / "pending.json"
     if not path.is_file():
         return None
-    envelope = json.loads(_shared_bytes(path, 32 * 1024**2))
+    try:
+        raw = _shared_bytes(path, 32 * 1024**2)
+    except FileNotFoundError as error:
+        # The mutable journal may disappear after the existence observation.
+        # Only native file absence is "not observed"; other failures propagate.
+        if getattr(error, "winerror", None) == 2:
+            return None
+        raise
+    envelope = json.loads(raw)
     assert type(envelope) is dict and set(envelope) == {"schema_version", "payload_json", "sha256"}
     assert type(envelope["schema_version"]) is int and envelope["schema_version"] == 1
     assert type(envelope["payload_json"]) is str
