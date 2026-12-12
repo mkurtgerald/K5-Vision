@@ -433,10 +433,26 @@ def _native_copy_test(diagnostic):
     }
 
 
+def _observed_copy_state(path, shared_bytes):
+    """Read mutable native state without confusing sharing or absence with ACL denial."""
+    try:
+        raw = shared_bytes(path, 32768)
+    except (FileNotFoundError, PermissionError) as error:
+        if (isinstance(error, FileNotFoundError) and getattr(error, "winerror", None) == 2) or (
+            isinstance(error, PermissionError) and getattr(error, "winerror", None) == 32
+        ):
+            return None
+        raise
+    value = json.loads(raw)
+    assert type(value) is dict
+    return value
+
+
 def _hold_copy(desktop, service, profile, window_process, cohort):
     """Pause only the exact owned source helper to make real cancellation causal."""
     machine = desktop._machine_paths()[1]
     current = cohort.native.details((os.getpid(), cohort.native.birth(os.getpid())))
+    shared_bytes = desktop._helpers("test_windows_update_rollback")._shared_bytes
 
     def hold():
         parent = machine / ".migration"
@@ -446,7 +462,9 @@ def _hold_copy(desktop, service, profile, window_process, cohort):
             state = stage / "target-state.json"
             if not stage.is_dir() or not state.is_file():
                 continue
-            value = json.loads(state.read_text())
+            value = _observed_copy_state(state, shared_bytes)
+            if value is None:
+                return None
             if value["phase"] != "copying" or value["entry_count"] < 1:
                 continue
             for process in window_process.children(recursive=False):
@@ -463,7 +481,14 @@ def _hold_copy(desktop, service, profile, window_process, cohort):
                 process.suspend()
                 try:
                     assert cohort.native.birth(process.pid) == birth
-                    value = json.loads(state.read_text())
+                    value = _observed_copy_state(state, shared_bytes)
+                except BaseException:
+                    process.resume()
+                    raise
+                if value is None:
+                    process.resume()
+                    return None
+                try:
                     assert value["phase"] != "committed" and not (machine / "identity").exists()
                     observed = service.observe()
                     assert (
