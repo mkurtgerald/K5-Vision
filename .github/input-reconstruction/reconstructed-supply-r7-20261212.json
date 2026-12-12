@@ -1,0 +1,32 @@
+{
+  "auxiliary_inputs": {
+    "baseline-aux-r7-20261212.zip": {
+      "asset_id": 866986880,
+      "bytes": 30729877,
+      "name": "reconstructed-baseline-aux-48861359263-attempt-1.zip",
+      "sha256": "788e8adaafa0cc856718d707f95c245f76de38def97d80066893e7367a16f0f9"
+    },
+    "validation-tools-r7-20261212.zip": {
+      "asset_id": 866984944,
+      "bytes": 154672264,
+      "name": "reconstructed-validation-tools-48861359263-attempt-1.zip",
+      "sha256": "d5a50e63e2757290e36f98669c7bbdc1c137d83473b7456fbec468ce2deea90c"
+    }
+  },
+  "beta_qualified": false,
+  "provenance": {
+    "reconstruction_run_attempt": 1,
+    "reconstruction_run_id": 48861359263,
+    "reconstruction_source_head": "74c152c372b0148234b0555cec4f1f5661c5e000",
+    "reuse_scope": "Exact previously admitted dependency inputs only; no native qualification evidence reused"
+  },
+  "reconstructed_store": {
+    "asset_id": 866979406,
+    "bytes": 447717546,
+    "name": "reconstructed-input-store-48861359263-attempt-1.zip",
+    "sha256": "3d40409aae095024b04a75fcc0642db18dbc9f694253470e66ab5e6865f78091"
+  },
+  "release_id": 462633257,
+  "repository": "mkurtgerald/K5-Vision",
+  "tag": "k5-private-beta-transfer-20261129-f0f75069"
+}
