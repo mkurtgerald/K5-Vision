@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "scope": "Completed-OS SYSTEM setup; disabled AutoLogon omitted; bounded private Panther logs; original measured criteria retained",
+  "files": [
+    {
+      "path": "qa/probe_windows_guest_recording.ps1",
+      "bytes": 139784,
+      "sha256": "0213887ded174ea0b77e370c3ef11fef501ba84f05820b86d6a0c4a57a49698d"
+    },
+    {
+      "path": "qa/windows_guest_witness.ps1",
+      "bytes": 70246,
+      "sha256": "a2f7fd0964254b16dd09c6d3b7d5e538e5ecd1dbc3cdb9c10e5f963f2f4a9ea3"
+    },
+    {
+      "path": "qa/windows_guest_bootstrap.cs",
+      "bytes": 27811,
+      "sha256": "b8ef1a885d876d0a66833b3350221bd66794f972843e418815628278b9163909"
+    },
+    {
+      "path": "qa/windows_guest_bootstrap_controls.cs",
+      "bytes": 5544,
+      "sha256": "4757e92ab04d387d9d04f0572949c1224dbfa2f25222cb5680290577ec30c837"
+    },
+    {
+      "path": "qa/windows_guest_boot_sequence_controls.ps1",
+      "bytes": 6175,
+      "sha256": "84204b182165214c3cf46558ff812c87892b6213a0529d7641a2ea3606cb48c0"
+    },
+    {
+      "path": "qa/windows_guest_logon_identity_controls.ps1",
+      "bytes": 8988,
+      "sha256": "7cdaac46bfb21e52a0fe717683adc52f3192ccf860d7cc2561acfbb89482f1fb"
+    },
+    {
+      "path": "run_planned_boot.ps1",
+      "bytes": 16629,
+      "sha256": "70faec966082b14b3152e056ec12402be878f3f17b85661e8f6708efb5ae4478"
+    }
+  ],
+  "required_image": {
+    "url": "https://software-static.download.prss.microsoft.com/dbazure/888969d5-f34g-4e03-ac9d-1f9786c66749/26100.1742.amd64fre.ge_release_svc_refresh.240906-0331_server_serverdatacentereval_en-us.vhdx",
+    "bytes": 11686379520,
+    "sha256": "2d175924c8e647969a82e36f931b22397108bd94a030e0e947b7e66e47e0be9a"
+  },
+  "no_github_artifact_id_required": true,
+  "actual_execution_performed": false,
+  "original_source_head": "5965544def8dba84fd0c60f246d474f4d62f9f54",
+  "diagnostic_base_controller_head": "c5975ffc4fcc4dcf0779f2cf03104046a396ab63",
+  "diagnostic_original_files": {
+    "qa/windows_guest_witness.ps1": "0c95c4a387964a76f4aee9a26b991646b187bc0d02b39c776c94ca02909129a6",
+    "qa/probe_windows_guest_recording.ps1": "ab0152dfd13ad5ce4093e3d7692f16ce6ba6c78e2b846e722ed5d4bea00a83f1",
+    "run_planned_boot.ps1": "895b36d3db56c187df905bb082d4047d0b918c30e705d798c9b14021de15f5da"
+  },
+  "provisioning_base_controller_head": "6ea30d66f8437995554fe745401e466b4c8b78ff"
+}

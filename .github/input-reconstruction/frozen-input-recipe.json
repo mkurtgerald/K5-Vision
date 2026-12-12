@@ -1,0 +1,585 @@
+{
+  "files": {
+    "baseline-aux-r6-20261212.zip": {
+      "bytes": 30729877,
+      "sha256": "788e8adaafa0cc856718d707f95c245f76de38def97d80066893e7367a16f0f9"
+    },
+    "controller-r6-20261212.zip": {
+      "bytes": 6848,
+      "entries": [
+        {
+          "bytes": 22165,
+          "compress_type": 8,
+          "compresslevel": null,
+          "create_system": 3,
+          "date_time": [
+            1980,
+            1,
+            1,
+            0,
+            0,
+            0
+          ],
+          "external_attr": 2175008768,
+          "filename": "private_beta.py",
+          "internal_attr": 0,
+          "sha256": "890e0c56574ddf0576dbbf6356f7a460f36051b85533b97b29ddbe7f60d334ce",
+          "source": "controller/private_beta.py"
+        }
+      ],
+      "sha256": "18b5b8ca80e6b2e77c8a49ae50187e90dafabb403b9d642d01af6aea05178d25"
+    },
+    "gates-r6-20261212.zip": {
+      "bytes": 147229,
+      "entries": [
+        {
+          "bytes": 2369,
+          "compress_type": 8,
+          "compresslevel": null,
+          "create_system": 3,
+          "date_time": [
+            1980,
+            1,
+            1,
+            0,
+            0,
+            0
+          ],
+          "external_attr": 2175008768,
+          "filename": "boot_upgrade/boot-tool-manifest.json",
+          "internal_attr": 0,
+          "sha256": "3bc791383a8977f114c79661a5021c754d4374a38e82044bd31d10910e495379",
+          "source": "gates/boot_upgrade/boot-tool-manifest.json"
+        },
+        {
+          "bytes": 4009,
+          "compress_type": 8,
+          "compresslevel": null,
+          "create_system": 3,
+          "date_time": [
+            1980,
+            1,
+            1,
+            0,
+            0,
+            0
+          ],
+          "external_attr": 2175008768,
+          "filename": "boot_upgrade/boot_gate.py",
+          "internal_attr": 0,
+          "sha256": "d28670c08ca474e338b78c7c6eeccd81ad247995b7423e6a3528e73ca8acf3e6",
+          "source": "gates/boot_upgrade/boot_gate.py"
+        },
+        {
+          "bytes": 10657,
+          "compress_type": 8,
+          "compresslevel": null,
+          "create_system": 3,
+          "date_time": [
+            1980,
+            1,
+            1,
+            0,
+            0,
+            0
+          ],
+          "external_attr": 2175008768,
+          "filename": "boot_upgrade/build_legacy_baseline.py",
+          "internal_attr": 0,
+          "sha256": "a53f12cf075bdb93523e3266e656a571456d21a06f32f76d8471405fd021a4cb",
+          "source": "gates/boot_upgrade/build_legacy_baseline.py"
+        },
+        {
+          "bytes": 26499,
+          "compress_type": 8,
+          "compresslevel": null,
+          "create_system": 3,
+          "date_time": [
+            1980,
+            1,
+            1,
+            0,
+            0,
+            0
+          ],
+          "external_attr": 2175008768,
+          "filename": "boot_upgrade/positive-ntp/Invoke-OwnedPositiveNativeTime.ps1",
+          "internal_attr": 0,
+          "sha256": "dc3b89c95c550c1da2e7edbd92df710ad75b76b4cd9e6c293a92fbc970cc7aec",
+          "source": "gates/boot_upgrade/positive-ntp/Invoke-OwnedPositiveNativeTime.ps1"
+        },
+        {
+          "bytes": 580,
+          "compress_type": 8,
+          "compresslevel": null,
+          "create_system": 3,
+          "date_time": [
+            1980,
+            1,
+            1,
+            0,
+            0,
+            0
+          ],
+          "external_attr": 2175008768,
+          "filename": "boot_upgrade/positive-ntp/positive-ntp-tools.json",
+          "internal_attr": 0,
+          "sha256": "1858035ca77e67396ce6dc0230ec1d8df462505a45565d0fe0b925635a197d69",
+          "source": "gates/boot_upgrade/positive-ntp/positive-ntp-tools.json"
+        },
+        {
+          "bytes": 19761,
+          "compress_type": 8,
+          "compresslevel": null,
+          "create_system": 3,
+          "date_time": [
+            1980,
+            1,
+            1,
+            0,
+            0,
+            0
+          ],
+          "external_attr": 2175008768,
+          "filename": "boot_upgrade/positive-ntp/positive_ntp_guest.py",
+          "internal_attr": 0,
+          "sha256": "b60781d31212345b51573f60e85e5ec4f406627d40aea3242f3ceee9836d32fd",
+          "source": "gates/boot_upgrade/positive-ntp/positive_ntp_guest.py"
+        },
+        {
+          "bytes": 7782,
+          "compress_type": 8,
+          "compresslevel": null,
+          "create_system": 3,
+          "date_time": [
+            1980,
+            1,
+            1,
+            0,
+            0,
+            0
+          ],
+          "external_attr": 2175008768,
+          "filename": "boot_upgrade/positive-ntp/positive_ntp_host.py",
+          "internal_attr": 0,
+          "sha256": "352da0c04fef1df0b74617b25f3f52f29514184f43529a46de9b0bab75314503",
+          "source": "gates/boot_upgrade/positive-ntp/positive_ntp_host.py"
+        },
+        {
+          "bytes": 4080,
+          "compress_type": 8,
+          "compresslevel": null,
+          "create_system": 3,
+          "date_time": [
+            1980,
+            1,
+            1,
+            0,
+            0,
+            0
+          ],
+          "external_attr": 2175008768,
+          "filename": "boot_upgrade/positive_ntp_receipt.py",
+          "internal_attr": 0,
+          "sha256": "45e2148b3bb737fc6144e2b8431b7432f07a36aa0509fccb711118b62b821e33",
+          "source": "gates/boot_upgrade/positive_ntp_receipt.py"
+        },
+        {
+          "bytes": 7345,
+          "compress_type": 8,
+          "compresslevel": null,
+          "create_system": 3,
+          "date_time": [
+            1980,
+            1,
+            1,
+            0,
+            0,
+            0
+          ],
+          "external_attr": 2175008768,
+          "filename": "boot_upgrade/prepare_positive_ntp.py",
+          "internal_attr": 0,
+          "sha256": "5a8bfe1df6c77c140c5d816fb4dd06146d52cbb5de0b4c9f64d5c88a0bb36fbb",
+          "source": "gates/boot_upgrade/prepare_positive_ntp.py"
+        },
+        {
+          "bytes": 139784,
+          "compress_type": 8,
+          "compresslevel": null,
+          "create_system": 3,
+          "date_time": [
+            1980,
+            1,
+            1,
+            0,
+            0,
+            0
+          ],
+          "external_attr": 2175008768,
+          "filename": "boot_upgrade/qa/probe_windows_guest_recording.ps1",
+          "internal_attr": 0,
+          "sha256": "0213887ded174ea0b77e370c3ef11fef501ba84f05820b86d6a0c4a57a49698d",
+          "source": "gates/boot_upgrade/qa/probe_windows_guest_recording.ps1"
+        },
+        {
+          "bytes": 6175,
+          "compress_type": 8,
+          "compresslevel": null,
+          "create_system": 3,
+          "date_time": [
+            1980,
+            1,
+            1,
+            0,
+            0,
+            0
+          ],
+          "external_attr": 2175008768,
+          "filename": "boot_upgrade/qa/windows_guest_boot_sequence_controls.ps1",
+          "internal_attr": 0,
+          "sha256": "84204b182165214c3cf46558ff812c87892b6213a0529d7641a2ea3606cb48c0",
+          "source": "gates/boot_upgrade/qa/windows_guest_boot_sequence_controls.ps1"
+        },
+        {
+          "bytes": 27811,
+          "compress_type": 8,
+          "compresslevel": null,
+          "create_system": 3,
+          "date_time": [
+            1980,
+            1,
+            1,
+            0,
+            0,
+            0
+          ],
+          "external_attr": 2175008768,
+          "filename": "boot_upgrade/qa/windows_guest_bootstrap.cs",
+          "internal_attr": 0,
+          "sha256": "b8ef1a885d876d0a66833b3350221bd66794f972843e418815628278b9163909",
+          "source": "gates/boot_upgrade/qa/windows_guest_bootstrap.cs"
+        },
+        {
+          "bytes": 5544,
+          "compress_type": 8,
+          "compresslevel": null,
+          "create_system": 3,
+          "date_time": [
+            1980,
+            1,
+            1,
+            0,
+            0,
+            0
+          ],
+          "external_attr": 2175008768,
+          "filename": "boot_upgrade/qa/windows_guest_bootstrap_controls.cs",
+          "internal_attr": 0,
+          "sha256": "4757e92ab04d387d9d04f0572949c1224dbfa2f25222cb5680290577ec30c837",
+          "source": "gates/boot_upgrade/qa/windows_guest_bootstrap_controls.cs"
+        },
+        {
+          "bytes": 8988,
+          "compress_type": 8,
+          "compresslevel": null,
+          "create_system": 3,
+          "date_time": [
+            1980,
+            1,
+            1,
+            0,
+            0,
+            0
+          ],
+          "external_attr": 2175008768,
+          "filename": "boot_upgrade/qa/windows_guest_logon_identity_controls.ps1",
+          "internal_attr": 0,
+          "sha256": "7cdaac46bfb21e52a0fe717683adc52f3192ccf860d7cc2561acfbb89482f1fb",
+          "source": "gates/boot_upgrade/qa/windows_guest_logon_identity_controls.ps1"
+        },
+        {
+          "bytes": 70246,
+          "compress_type": 8,
+          "compresslevel": null,
+          "create_system": 3,
+          "date_time": [
+            1980,
+            1,
+            1,
+            0,
+            0,
+            0
+          ],
+          "external_attr": 2175008768,
+          "filename": "boot_upgrade/qa/windows_guest_witness.ps1",
+          "internal_attr": 0,
+          "sha256": "a2f7fd0964254b16dd09c6d3b7d5e538e5ecd1dbc3cdb9c10e5f963f2f4a9ea3",
+          "source": "gates/boot_upgrade/qa/windows_guest_witness.ps1"
+        },
+        {
+          "bytes": 5898,
+          "compress_type": 8,
+          "compresslevel": null,
+          "create_system": 3,
+          "date_time": [
+            1980,
+            1,
+            1,
+            0,
+            0,
+            0
+          ],
+          "external_attr": 2175008768,
+          "filename": "boot_upgrade/run_legacy_upgrade.ps1",
+          "internal_attr": 0,
+          "sha256": "41bfc5147d1ee06b4a06440f3b774a9f351ca06c90d53117f286909c2e3bf915",
+          "source": "gates/boot_upgrade/run_legacy_upgrade.ps1"
+        },
+        {
+          "bytes": 16629,
+          "compress_type": 8,
+          "compresslevel": null,
+          "create_system": 3,
+          "date_time": [
+            1980,
+            1,
+            1,
+            0,
+            0,
+            0
+          ],
+          "external_attr": 2175008768,
+          "filename": "boot_upgrade/run_planned_boot.ps1",
+          "internal_attr": 0,
+          "sha256": "70faec966082b14b3152e056ec12402be878f3f17b85661e8f6708efb5ae4478",
+          "source": "gates/boot_upgrade/run_planned_boot.ps1"
+        },
+        {
+          "bytes": 2647,
+          "compress_type": 8,
+          "compresslevel": null,
+          "create_system": 3,
+          "date_time": [
+            1980,
+            1,
+            1,
+            0,
+            0,
+            0
+          ],
+          "external_attr": 2175008768,
+          "filename": "boot_upgrade/upgrade_gate.py",
+          "internal_attr": 0,
+          "sha256": "d4f07da2813396698b265f6c8df6cbd20993f05cfa9260470196a5c223443a2d",
+          "source": "gates/boot_upgrade/upgrade_gate.py"
+        },
+        {
+          "bytes": 6990,
+          "compress_type": 8,
+          "compresslevel": null,
+          "create_system": 3,
+          "date_time": [
+            1980,
+            1,
+            1,
+            0,
+            0,
+            0
+          ],
+          "external_attr": 2175008768,
+          "filename": "clock/private_clock.py",
+          "internal_attr": 0,
+          "sha256": "c58bb619fd577508abedc1bc118110b28cce10505bbd608339973d0a430b6b37",
+          "source": "gates/clock/private_clock.py"
+        },
+        {
+          "bytes": 21836,
+          "compress_type": 8,
+          "compresslevel": null,
+          "create_system": 3,
+          "date_time": [
+            1980,
+            1,
+            1,
+            0,
+            0,
+            0
+          ],
+          "external_attr": 2175008768,
+          "filename": "clock/private_dedicated_clock.py",
+          "internal_attr": 0,
+          "sha256": "e7903e8853c8a1f00b8d26c8fc2bf8d15d6f8b593ee316261a4c6c7b04204531",
+          "source": "gates/clock/private_dedicated_clock.py"
+        },
+        {
+          "bytes": 4953,
+          "compress_type": 8,
+          "compresslevel": null,
+          "create_system": 3,
+          "date_time": [
+            1980,
+            1,
+            1,
+            0,
+            0,
+            0
+          ],
+          "external_attr": 2175008768,
+          "filename": "gate-plan.json",
+          "internal_attr": 0,
+          "sha256": "7e15352c1507c1ef517b1d25a9653fc557d5ac81c6b7560470199fe5b57cc4d6",
+          "source": "gates/gate-plan.json"
+        },
+        {
+          "bytes": 23442,
+          "compress_type": 8,
+          "compresslevel": null,
+          "create_system": 3,
+          "date_time": [
+            1980,
+            1,
+            1,
+            0,
+            0,
+            0
+          ],
+          "external_attr": 2175008768,
+          "filename": "gate_runner.py",
+          "internal_attr": 0,
+          "sha256": "70c7f3009cb6872e3b0887a7d62bd7bd748155e92e297ec2cbc5112d6e918ad7",
+          "source": "gates/gate_runner.py"
+        },
+        {
+          "bytes": 22165,
+          "compress_type": 8,
+          "compresslevel": null,
+          "create_system": 3,
+          "date_time": [
+            1980,
+            1,
+            1,
+            0,
+            0,
+            0
+          ],
+          "external_attr": 2175008768,
+          "filename": "private_beta.py",
+          "internal_attr": 0,
+          "sha256": "890e0c56574ddf0576dbbf6356f7a460f36051b85533b97b29ddbe7f60d334ce",
+          "source": "gates/private_beta.py"
+        },
+        {
+          "bytes": 7681,
+          "compress_type": 8,
+          "compresslevel": null,
+          "create_system": 3,
+          "date_time": [
+            1980,
+            1,
+            1,
+            0,
+            0,
+            0
+          ],
+          "external_attr": 2175008768,
+          "filename": "rollback/fault_fixture.py",
+          "internal_attr": 0,
+          "sha256": "da4664fda50cc209db14c8b0ea7caa51b879857ea509ffc6596e20415a6bdc4b",
+          "source": "gates/rollback/fault_fixture.py"
+        },
+        {
+          "bytes": 21332,
+          "compress_type": 8,
+          "compresslevel": null,
+          "create_system": 3,
+          "date_time": [
+            1980,
+            1,
+            1,
+            0,
+            0,
+            0
+          ],
+          "external_attr": 2175008768,
+          "filename": "rollback/guest_pending_update.py",
+          "internal_attr": 0,
+          "sha256": "d0ef2b55fd5e864b2630a7bd5bad468957ca05ba7d3ba73f2e02715e197179ae",
+          "source": "gates/rollback/guest_pending_update.py"
+        },
+        {
+          "bytes": 29312,
+          "compress_type": 8,
+          "compresslevel": null,
+          "create_system": 3,
+          "date_time": [
+            1980,
+            1,
+            1,
+            0,
+            0,
+            0
+          ],
+          "external_attr": 2175008768,
+          "filename": "rollback/pending_boot.py",
+          "internal_attr": 0,
+          "sha256": "436a358f64b93cb304412af12620ac523278d9c55148c2bb2affcfee50753de4",
+          "source": "gates/rollback/pending_boot.py"
+        },
+        {
+          "bytes": 6038,
+          "compress_type": 8,
+          "compresslevel": null,
+          "create_system": 3,
+          "date_time": [
+            1980,
+            1,
+            1,
+            0,
+            0,
+            0
+          ],
+          "external_attr": 2175008768,
+          "filename": "rollback/stage_pending_boot.py",
+          "internal_attr": 0,
+          "sha256": "4674ae9d580767d296a305e7c1de21bb6cb371322d2d20498284c53f16d593fc",
+          "source": "gates/rollback/stage_pending_boot.py"
+        },
+        {
+          "bytes": 5041,
+          "compress_type": 8,
+          "compresslevel": null,
+          "create_system": 3,
+          "date_time": [
+            1980,
+            1,
+            1,
+            0,
+            0,
+            0
+          ],
+          "external_attr": 2175008768,
+          "filename": "runtime-source-manifest.json",
+          "internal_attr": 0,
+          "sha256": "94f012a3649d6bff55630a542b36649636d75ea485bc73d58d38338145613529",
+          "source": "gates/runtime-source-manifest.json"
+        }
+      ],
+      "sha256": "edc9c8f2044bf72de3d9b6ed2d5c483eca06821049be3b99dda54e74a702c1a5"
+    },
+    "source-and-inputs-r6-20261212.zip": {
+      "bytes": 450916487,
+      "sha256": "02c7161d94c9356ee2217881eb83c00aaa00695af31556c99113225abcaf139d"
+    },
+    "validation-tools-r6-20261212.zip": {
+      "bytes": 154672264,
+      "sha256": "d5a50e63e2757290e36f98669c7bbdc1c137d83473b7456fbec468ce2deea90c"
+    }
+  },
+  "product_head": "81a0624c7cadd367924cea2079f896ed9b083c00",
+  "release_id": 462633257,
+  "repository": "mkurtgerald/K5-Vision",
+  "schema_version": 1,
+  "source_file_count": 826,
+  "tag": "k5-private-beta-transfer-20261129-f0f75069"
+}
