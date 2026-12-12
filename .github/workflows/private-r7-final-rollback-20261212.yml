@@ -1,0 +1,126 @@
+name: K5 same R7 installer final rollback qualification
+
+on:
+  push:
+    branches: [codex/private-r7-final-rollback-20261212]
+    paths:
+      - .github/workflows/private-r7-final-rollback-20261212.yml
+      - .github/final-rollback-qualification/**
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: k5-private-r7-final-rollback-20261212
+  cancel-in-progress: false
+
+env:
+  K5_PRIVATE_DRAFT_USER_APPROVED: 'yes'
+  GH_TOKEN: ${{ github.token }}
+  GITHUB_TOKEN: ${{ github.token }}
+
+jobs:
+  recovery-gates:
+    name: recovery-${{ matrix.lane }}
+    if: ${{ github.repository == 'mkurtgerald/K5-Vision' && github.ref == 'refs/heads/codex/private-r7-final-rollback-20261212' && github.event_name == 'push' }}
+    runs-on: windows-2025
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [rollback]
+    outputs:
+      consumer_attempt: ${{ steps.identity.outputs.consumer_attempt }}
+    steps:
+      - name: Bind the real consumer output attempt
+        id: identity
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_RUN_ATTEMPT -cnotmatch '^[1-9][0-9]*$') {throw 'Actual consumer attempt required'}
+          "consumer_attempt=$env:GITHUB_RUN_ATTEMPT" | Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8
+      - name: Preserve exact admitted source bytes on the disposable runner
+        shell: pwsh
+        run: git config --global core.autocrlf false
+      - name: Checkout exact recovery controller and inherited private transport
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            /.gitattributes
+            /.github/final-rollback-qualification/
+            /.github/private-beta-proposal/
+            /.github/private-transfer/
+          sparse-checkout-cone-mode: false
+      - name: Checkout exact reviewed QA source and its original application parent
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: 60afd2a8d4484e9a032dd22a73b0c6f6218b09cc
+          path: qa-source
+          fetch-depth: 2
+          persist-credentials: false
+          sparse-checkout: |
+            /.gitattributes
+            /tests/integration/
+            /tests/unit/
+          sparse-checkout-cone-mode: false
+      - name: Use the exact staging interpreter
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
+        with:
+          python-version: '3.12.10'
+      - name: Admit original input manifest and execute original native gate on same R7 bytes
+        shell: pwsh
+        env:
+          K5_RECOVERY_LANE: ${{ matrix.lane }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $code=Join-Path $env:GITHUB_WORKSPACE '.github/final-rollback-qualification'
+          $work=Join-Path $env:RUNNER_TEMP ('k5-r7-recovery-'+$env:GITHUB_RUN_ID+'-'+$env:GITHUB_RUN_ATTEMPT+'-'+$env:K5_RECOVERY_LANE)
+          if (Test-Path -LiteralPath $work) {throw 'Fresh recovery computation directory required'}
+          New-Item -ItemType Directory -Path $work | Out-Null
+          $manifest=Join-Path $work 'input-manifest.json'
+          & python (Join-Path $env:GITHUB_WORKSPACE '.github/private-beta-proposal/fetch_manifest.py') --asset-id 868179103 --bytes 9965 --sha256 7e2d03af9ccafbe32b907f4818143774ecb3da2426308b91135323c571003a07 --output $manifest
+          if ($LASTEXITCODE -ne 0) {throw 'Original R7 input manifest refused'}
+          $config=Join-Path $work 'draft-transport.json'
+          $data=@{repository='mkurtgerald/K5-Vision';release_id=[long]462633257;tag='k5-private-beta-transfer-20261129-f0f75069';manifestfile=$manifest}
+          [IO.File]::WriteAllText($config,($data | ConvertTo-Json -Depth 4))
+          $entry=Join-Path $code 'recovery_entry.py'
+          $env:K5_RECOVERY_QA_ROOT=Join-Path $env:GITHUB_WORKSPACE 'qa-source'
+          & python $entry prepare --config $config --work $work --lane $env:K5_RECOVERY_LANE
+          if ($LASTEXITCODE -ne 0) {throw 'Original offline input or explicit QA controller staging refused'}
+          & (Join-Path $work 'seed-python/python.exe') -I -B $entry run --config $config --work $work --lane $env:K5_RECOVERY_LANE
+          if ($LASTEXITCODE -ne 0) {throw 'Original same-installer native recovery gate did not pass; private proof retained'}
+
+  collect-recovery-outputs:
+    needs: recovery-gates
+    if: ${{ always() && !cancelled() && needs.recovery-gates.outputs.consumer_attempt != '' }}
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - name: Preserve exact admitted private controller source
+        shell: pwsh
+        run: git config --global core.autocrlf false
+      - name: Checkout exact metadata collector and original private guard
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            /.gitattributes
+            /.github/final-rollback-qualification/
+            /.github/private-beta-proposal/
+            /.github/private-transfer/
+          sparse-checkout-cone-mode: false
+      - name: Use exact collector interpreter
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
+        with:
+          python-version: '3.12.10'
+      - name: Index two actual final rollback consumer records without copying installers or old receipts
+        shell: pwsh
+        env:
+          K5_RECOVERY_PRODUCER_ATTEMPT: ${{ needs.recovery-gates.outputs.consumer_attempt }}
+        run: |
+          $ErrorActionPreference='Stop'
+          & python .github/final-rollback-qualification/recovery_entry.py collect
+          if ($LASTEXITCODE -ne 0) {throw 'Exact private recovery index refused'}
