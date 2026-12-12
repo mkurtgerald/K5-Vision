@@ -1,0 +1,48 @@
+name: K5 private existing R7 diagnostic transfer
+
+on:
+  push:
+    branches: [codex/private-r7-diagnostic-20261212]
+    paths:
+      - .github/workflows/private-r7-diagnostic-20261212.yml
+      - .github/early-r7-transfer/transfer_r7_diagnostic.py
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: k5-private-r7-diagnostic-20261212
+  cancel-in-progress: false
+
+env:
+  K5_PRIVATE_DRAFT_USER_APPROVED: 'yes'
+  GH_TOKEN: ${{ github.token }}
+  GITHUB_TOKEN: ${{ github.token }}
+
+jobs:
+  transfer-existing-r7-diagnostic:
+    if: ${{ github.repository == 'mkurtgerald/K5-Vision' && github.ref == 'refs/heads/codex/private-r7-diagnostic-20261212' && github.event_name == 'push' }}
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - name: Checkout actual diagnostic and inherited private helper source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            /.gitattributes
+            /.github/early-r7-transfer/
+            /.github/private-transfer/private_transfer.py
+          sparse-checkout-cone-mode: false
+      - name: Use exact interpreter
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
+        with:
+          python-version: '3.12.10'
+      - name: Index only existing private R7 diagnostic assets from completed jobs
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          & python .github/early-r7-transfer/transfer_r7_diagnostic.py
+          if ($LASTEXITCODE -ne 0) {throw 'Exact private R7 diagnostic transfer refused'}
