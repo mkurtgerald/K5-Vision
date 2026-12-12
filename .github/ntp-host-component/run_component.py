@@ -16,6 +16,15 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 BRANCH = "refs/heads/codex/private-ntp-host-component-20261212"
 PRODUCT = "4fc91f183ead44d539ed7ee730e647e00db52f4a"
+PROBE_PHASE = "entry"
+PROBE_SOURCE = None
+
+
+def phase(name, source=None):
+    global PROBE_PHASE, PROBE_SOURCE
+    PROBE_PHASE, PROBE_SOURCE = name, source
+
+
 PINS = {
     "boot_gate.py": "d28670c08ca474e338b78c7c6eeccd81ad247995b7423e6a3528e73ca8acf3e6",
     "prepare_positive_ntp.py": "d30097b02b785bde17676e78bd465aef79ec5d1a4d7a837469468cfab6705e2d",
@@ -124,6 +133,7 @@ def protocol(path):
 def transport():
     github = HERE.parent
     for name, checksum in HELPERS.items():
+        phase("private_transport_source", name)
         p = github / name
         require(
             p.is_file() and not p.is_symlink() and sha(p) == checksum,
@@ -132,6 +142,7 @@ def transport():
     transfer = load(github / "private-transfer/private_transfer.py", "ntp_component_transfer")
     draft = load(github / "private-beta-proposal/draft_transport.py", "ntp_component_draft")
     token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+    phase("private_release_guard")
     api = transfer.GitHub(token)
     transfer.guard_release(api.release())
     workspace = draft.GitHubDraftWorkspace(
@@ -147,20 +158,26 @@ def transport():
 
 
 def run(work, gates, product):
+    phase("context")
     run_id, attempt, head = context()
+    phase("work_directory")
     require(not work.exists())
     work.mkdir(parents=True)
     for name, checksum in PINS.items():
+        phase("frozen_source_pin", name)
         p = gates / name
         require(
-            p.is_file() and not p.is_symlink() and sha(p) == checksum, "Frozen NTP source differs"
+            p.is_file() and not p.is_symlink() and sha(p) == checksum,
+            "Frozen NTP source differs",
         )
     for name, checksum in GUARDS.items():
+        phase("guard_source_pin", name)
         p = product / "tests/integration" / name
         require(
             p.is_file() and not p.is_symlink() and sha(p) == checksum,
             "Frozen host restoration source differs",
         )
+    phase("candidate_and_protocol")
     host = gates / "positive-ntp/positive_ntp_host.py"
     (work / "positive_ntp_host_candidate.py").write_text(
         candidate(host.read_text()), encoding="utf-8", newline="\n"
@@ -182,6 +199,7 @@ def run(work, gates, product):
         "protocol": protocol(host),
     }
     try:
+        phase("native_ps5_execution")
         shell = Path(os.environ["SYSTEMROOT"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
         result = subprocess.run(
             [
@@ -219,7 +237,10 @@ def run(work, gates, product):
         summary["native"] = json.loads(native.read_bytes())
     except Exception as error:
         summary["failure_type"] = type(error).__name__
+        summary["failure_phase"] = PROBE_PHASE
+        summary["failure_source"] = PROBE_SOURCE
     finally:
+        phase("private_proof_package")
         (work / "diagnostic-receipt.json").write_text(
             json.dumps(summary, indent=2, sort_keys=True) + "\n"
         )
@@ -238,9 +259,11 @@ def run(work, gates, product):
             for p in rows:
                 archive.write(p, p.relative_to(work).as_posix())
         transfer, api, workspace = transport()
+        phase("private_proof_upload")
         workspace.upload(proof.name, proof)
         asset = workspace.uploaded[-1]
         require(asset["sha256"] == sha(proof) and asset["bytes"] == proof.stat().st_size)
+        phase("private_proof_output")
         output = os.environ["GITHUB_OUTPUT"]
         with open(output, "a", encoding="utf-8") as stream:
             for key, value in {
@@ -267,6 +290,7 @@ def run(work, gates, product):
 
 
 def index():
+    phase("index_context")
     run_id, attempt, head = context()
     transfer, api, _ = transport()
     asset_id = int(os.environ["K5_COMPONENT_ASSET_ID"])
@@ -280,6 +304,7 @@ def index():
     producer_attempt = int(os.environ["K5_COMPONENT_PRODUCER_ATTEMPT"])
     require(0 < producer_attempt <= 1000, "Private component producer attempt differs")
     name = f"ntp-host-component-{run_id}-attempt-{producer_attempt}.zip"
+    phase("index_asset_identity")
     rows = [v for v in api.assets() if v.get("id") == asset_id]
     require(
         len(rows) == 1
@@ -288,8 +313,10 @@ def index():
         and rows[0].get("state") == "uploaded"
     )
     require(rows[0].get("digest") in (None, "sha256:" + checksum))
+    phase("index_private_capability")
     with api.request(
-        transfer.API + "/releases/assets/" + str(asset_id), accept="application/octet-stream"
+        transfer.API + "/releases/assets/" + str(asset_id),
+        accept="application/octet-stream",
     ) as response:
         require(response.status == 302)
         url = response.headers.get("Location")
@@ -325,23 +352,34 @@ def index():
         "Private component index markers differ",
     )
     if begin in body:
-        require(body.index(begin) < body.index(end), "Private component index markers reversed")
+        require(
+            body.index(begin) < body.index(end),
+            "Private component index markers reversed",
+        )
         left, rest = body.split(begin, 1)
         _, right = rest.split(end, 1)
         body = left + right
     expected_body = (
         body.rstrip() + "\n\n" + begin + json.dumps(payload, sort_keys=True) + "\n" + end
     )
-    require(len(expected_body.encode("utf-8")) <= 120000, "Private component body exceeds bound")
+    require(
+        len(expected_body.encode("utf-8")) <= 120000,
+        "Private component body exceeds bound",
+    )
     transfer.guard_release(release)
+    phase("index_exact_private_patch")
     api.json(
         transfer.RELEASE_URL,
         method="PATCH",
         data={"body": expected_body, "tag_name": transfer.TAG, "draft": True},
     )
+    phase("index_private_readback")
     observed = api.release()
     transfer.guard_release(observed)
-    require(observed.get("body") == expected_body, "Private component index readback differs")
+    require(
+        observed.get("body") == expected_body,
+        "Private component index readback differs",
+    )
     print("Private host-component diagnostic index updated; no download capability logged")
     return 0
 
@@ -367,6 +405,8 @@ if __name__ == "__main__":
                         "scope": "owned_windows_ps5_sntp_host_component_diagnostic",
                         "failed": True,
                         "failure_type": type(error).__name__,
+                        "failure_phase": PROBE_PHASE,
+                        "failure_source": PROBE_SOURCE,
                         "beta_qualified": False,
                     }
                 )

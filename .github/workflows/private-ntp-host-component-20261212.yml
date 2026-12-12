@@ -24,6 +24,9 @@ jobs:
       proof_sha256: ${{ steps.native.outputs.proof_sha256 }}
       producer_attempt: ${{ steps.native.outputs.producer_attempt }}
     steps:
+      - name: Preserve exact pinned source bytes
+        shell: pwsh
+        run: git config --global core.autocrlf false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.sha }}
@@ -66,6 +69,9 @@ jobs:
       K5_COMPONENT_ASSET_SHA256: ${{ needs.native-host-component.outputs.proof_sha256 }}
       K5_COMPONENT_PRODUCER_ATTEMPT: ${{ needs.native-host-component.outputs.producer_attempt }}
     steps:
+      - name: Preserve exact pinned source bytes
+        shell: pwsh
+        run: git config --global core.autocrlf false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.sha }}
