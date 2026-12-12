@@ -1,0 +1,88 @@
+name: K5 delete exact privately retained R7 transfer
+
+on:
+  push:
+    branches: [codex/private-beta-cleanup-20261212-r7-composite-v4]
+    paths:
+      - .github/workflows/private-beta-cleanup-20261212-r7-composite-v4.yml
+      - .github/private-transfer/private_transfer_cleanup.py
+      - .github/private-cleanup/**
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: k5-exact-private-draft-cleanup-20261212-r7-composite-v4
+  cancel-in-progress: false
+
+env:
+  K5_PRIVATE_DRAFT_USER_APPROVED: 'yes'
+  GH_TOKEN: ${{ github.token }}
+  GITHUB_TOKEN: ${{ github.token }}
+
+jobs:
+  delete-retained-transfer:
+    if: ${{ github.repository == 'mkurtgerald/K5-Vision' && github.ref == 'refs/heads/codex/private-beta-cleanup-20261212-r7-composite-v4' && github.event_name == 'push' }}
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      - name: Preserve exact reviewed source bytes
+        shell: pwsh
+        run: git config --global core.autocrlf false
+      - name: Checkout only exact reviewed safe cleanup source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            /.gitattributes
+            /.github/private-transfer/private_transfer_cleanup.py
+            /.github/private-cleanup/cleanup_eligibility.py
+            /.github/private-cleanup/strict-composite-admission.json
+            /.github/private-cleanup/eligibility-public-template.json
+            /.github/private-cleanup/materialize_private_cleanup.py
+            /.github/private-cleanup/retry_private_cleanup.py
+            /.github/workflows/private-beta-cleanup-20261212-r7-composite-v4.yml
+          sparse-checkout-cone-mode: false
+      - name: Reconstruct private runtime evidence and verify all actual cohorts
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if($env:GITHUB_REPOSITORY -cne 'mkurtgerald/K5-Vision' -or $env:GITHUB_REF -cne 'refs/heads/codex/private-beta-cleanup-20261212-r7-composite-v4' -or $env:GITHUB_EVENT_NAME -cne 'push' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:K5_PRIVATE_DRAFT_USER_APPROVED -cne 'yes'){throw 'Exact approved hosted cleanup context differs'}
+          if($env:GITHUB_RUN_ID -cnotmatch '^[1-9][0-9]*$' -or $env:GITHUB_RUN_ATTEMPT -cnotmatch '^[1-9][0-9]*$'){throw 'Actual cleanup run identity required'}
+          $code=Join-Path $env:GITHUB_WORKSPACE '.github/private-cleanup'
+          $helper=Join-Path $env:GITHUB_WORKSPACE '.github/private-transfer/private_transfer_cleanup.py'
+          $eligibility=Join-Path $code 'cleanup_eligibility.py'
+          $admission=Join-Path $code 'strict-composite-admission.json'
+          $template=Join-Path $code 'eligibility-public-template.json'
+          $materializer=Join-Path $code 'materialize_private_cleanup.py'
+          $retry=Join-Path $code 'retry_private_cleanup.py'
+          foreach($row in @(
+            @{path=$helper;sha='9fb33404c3fc4660d8c36c50988ab163d1f9ed74c7ca8dbe7f7f203e8b1b92b1'},
+            @{path=$eligibility;sha='466ae4354e57db4d736c84a24af17a25c0180cef63e27d433e214f257cbc719e'},
+            @{path=$admission;sha='c37d5fcf64cc6f09893b7888902b9e5562d5520d2e9c893a9dd6122bada73758'},
+            @{path=$template;sha='07673f4fcd327bd566bb529304537c2a3ebdb55e0c69164abb3dee6f82f49d37'},
+            @{path=$materializer;sha='3715f586b66e3530d3e7078665ef1125b8524d8414b6052087ab21952dcc99c5'},
+            @{path=$retry;sha='4ac664900a4bff74831be6951f7a2b8f1b9fc9c946723f66db4f49a822f1875d'}
+          )){
+            if((Get-FileHash -LiteralPath $row.path -Algorithm SHA256).Hash.ToLowerInvariant() -cne $row.sha){throw 'Reviewed safe cleanup source bytes differ'}
+          }
+          $private=Join-Path $env:RUNNER_TEMP ('k5-private-cleanup-'+$env:GITHUB_RUN_ID+'-'+$env:GITHUB_RUN_ATTEMPT)
+          if(Test-Path -LiteralPath $private){throw 'Fresh private runtime directory required'}
+          & python $materializer --template $template --helper $helper --output-directory $private
+          if($LASTEXITCODE -ne 0){throw 'Private evidence reconstruction refused'}
+          $authorization=Join-Path $private 'authorization.json'
+          $binding=Join-Path $private 'eligibility-binding.json'
+          & python $eligibility --binding $binding --authorization $authorization --admission $admission --helper $helper
+          if($LASTEXITCODE -ne 0){throw 'Actual qualification or exact private retention refused'}
+      - name: Delete only exact authorized retained assets with bounded transient recovery
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $helper=Join-Path $env:GITHUB_WORKSPACE '.github/private-transfer/private_transfer_cleanup.py'
+          $retry=Join-Path $env:GITHUB_WORKSPACE '.github/private-cleanup/retry_private_cleanup.py'
+          $private=Join-Path $env:RUNNER_TEMP ('k5-private-cleanup-'+$env:GITHUB_RUN_ID+'-'+$env:GITHUB_RUN_ATTEMPT)
+          $authorization=Join-Path $private 'authorization.json'
+          & python $retry --helper $helper --authorization $authorization
+          if($LASTEXITCODE -ne 0){throw 'Bounded exact private cleanup did not complete'}
