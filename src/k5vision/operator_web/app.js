@@ -7,6 +7,8 @@
 (() => {
   const $ = (id) => document.getElementById(id);
   const DAY = 86400000;
+  const DURATION_PRESETS = Object.freeze([60, 300, 900, 1800, 3600]);
+  const durationPresetButtons = DURATION_PRESETS.map((seconds) => ({ seconds, button: $(`clip-duration-${seconds}`) }));
   const TIME_SAMPLE_MAX_AGE = 30000;
   const RETRY_DELAYS = [1000, 2000, 4000, 8000, 10000];
   const PERSON_BUFFER_GRACE_MS = 5000;
@@ -52,7 +54,7 @@
     video_apply_cancelled: "This change was cancelled. Read fresh settings to verify the camera before another change.",
   });
   const EXPORT_ERRORS = Object.freeze({
-    export_too_large: "This clip exceeds 256 MB. Select a shorter clip.",
+    export_too_large: "This clip exceeds 256 MiB. Select a shorter clip.",
     export_recording_gap: "The clip crosses a recording gap or unavailable footage. Adjust its start or duration.",
     export_busy: "Other clips are being prepared. Wait a moment, then prepare this clip again.",
     export_capacity: "The saved clip cache is full. Wait for older clips to expire, then try again.",
@@ -235,6 +237,7 @@
     $("clip-mark-out").hidden = !canExport();
     $("clip-selection-label").hidden = !canExport();
     $("export-panel").hidden = !canExport();
+    updateDurationPresets();
     cameraVideoSettings?.authority();
     cameraRecordingSettings?.authority();
   }
@@ -529,7 +532,7 @@
     }
     setRemovalBusy(false);
     $("camera-list").replaceChildren();
-    $("history-list").replaceChildren();
+    resetHistory();
     $("camera-search").value = "";
     $("sign-in-button").disabled = false;
     $("sign-in-button").textContent = "Sign in →";
@@ -559,6 +562,7 @@
   async function signOut() {
     if (state.signingOut) return;
     state.signingOut = true;
+    cancelExport(); disableDownload();
     cameraRecordingSettings?.close();
     administration?.hide();
     closeAddCamera();
@@ -1407,14 +1411,25 @@
     for (const id of ["playback-start", "clip-start", "playback-duration", "play-recording"]) $(id).disabled = true;
     $("clip-mark-in").disabled = true;
     $("clip-mark-out").disabled = true;
-    $("clip-selection-label").textContent = "Select contiguous recorded footage · Up to 1 hour / 256 MB per clip.";
+    $("clip-selection-label").textContent = "Select contiguous recorded footage · Up to 1 hour / 256 MiB per clip.";
     playbackControls();
     disableDownload();
     message("history-message", state.selected ? "Select a date or interval to see recorded video." : "Select a camera to view its history.");
     message("playback-message", "Choose recorded footage. Playback continues through adjacent recordings and stops at gaps.");
   }
 
+  function updateDurationPresets() {
+    const unavailable = !canExport() || !state.token || !state.selected || !state.media
+      || state.view !== "history" || $("clip-start").disabled || $("playback-duration").disabled;
+    const duration = Number($("playback-duration").value);
+    for (const { seconds, button } of durationPresetButtons) {
+      button.disabled = unavailable;
+      button.setAttribute("aria-pressed", String(!unavailable && duration === seconds));
+    }
+  }
+
   function disableDownload() {
+    updateDurationPresets();
     const link = $("download-recording");
     link.removeAttribute("href"); link.removeAttribute("download");
     link.classList.add("disabled"); link.setAttribute("aria-disabled", "true"); link.tabIndex = -1;
@@ -1880,6 +1895,7 @@
   }
 
   function updateDownload() {
+    updateDurationPresets();
     if (!canExport()) { disableDownload(); return; }
     try {
       const selection = playbackSelection();
@@ -1893,7 +1909,7 @@
       link.classList.toggle("disabled", Boolean(state.exportJob && !ready));
       link.setAttribute("aria-disabled", String(Boolean(state.exportJob && !ready)));
       link.tabIndex = state.exportJob && !ready ? -1 : 0;
-      $("clip-selection-label").textContent = `${utcLabel(selection.start)} → ${utcLabel(selection.start + selection.duration * 1000, false)} UTC · ${durationLabel(selection.duration * 1000)} · Up to 1 hour / 256 MB per clip`;
+      $("clip-selection-label").textContent = `${utcLabel(selection.start)} → ${utcLabel(selection.start + selection.duration * 1000, false)} UTC · ${durationLabel(selection.duration * 1000)} · Up to 1 hour / 256 MiB per clip`;
       if (!state.exportJob) message("export-message", "Choose Prepare MP4 clip. K5 checks and prepares the selected footage before downloading.");
     } catch (error) {
       cancelExport(); disableDownload();
@@ -2248,6 +2264,12 @@
   $("playback-form").addEventListener("submit", (event) => void playRecording(event));
   $("clip-start").addEventListener("input", updateDownload);
   $("playback-duration").addEventListener("input", updateDownload);
+  for (const { seconds, button } of durationPresetButtons) button.addEventListener("click", () => {
+    updateDurationPresets();
+    if (button.disabled) return;
+    $("playback-duration").value = String(seconds);
+    updateDownload();
+  });
   $("download-recording").addEventListener("click", (event) => void prepareExport(event));
   $("playback-video").addEventListener("timeupdate", () => {
     if (!Number.isFinite(state.playbackStart)) return;

@@ -93,8 +93,11 @@ It can detect movement while a motion-armed recorder is idle. Saved recording
 mode, thresholds and zones persist across restarts and continue when the dialog
 or browser closes.
 
-Keep K5 running in the Windows tray and keep the Windows user signed in.
-**Stop and quit**, sign-out and shutdown stop the engine. Motion processing uses
+The Windows recording service owns motion processing independently of the
+browser and desktop client. Closing either client or signing out leaves the
+service running. Shutdown stops recording while the PC is off; startup restores
+the saved site before sign-in. Use the exact installer's service and reboot
+qualification information when evaluating this behavior. Motion processing uses
 local CPU resources; an unavailable detector is reported rather than counted as
 working.
 

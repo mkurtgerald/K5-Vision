@@ -1,9 +1,13 @@
 # Windows surveillance workspace sprint
 
+Historical record: this document describes the earlier per-user increment.
+For current service operation, analytics and export limits, use the
+[desktop guide](WINDOWS_DESKTOP_BETA.md).
+
 The product goal is to watch cameras, confirm recording, find footage and save a
 clip without a terminal. This increment adds that workflow to the native Windows
-installer and its browser workspace. Obtain installers from
-[public GitHub Releases](https://github.com/mkurtgerald/K5-Vision/releases);
+installer and its browser workspace. Obtain current installers from the
+originating K5 chat;
 the [desktop guide](WINDOWS_DESKTOP_BETA.md) covers installation and ONVIF setup.
 
 ## Product scope

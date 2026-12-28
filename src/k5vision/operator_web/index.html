@@ -161,8 +161,15 @@
                 </form>
                 <p id="playback-message" class="form-message" role="status" aria-live="polite">Choose recorded footage. Playback continues through adjacent recordings and stops at gaps.</p>
                 <details id="export-panel" class="export-panel" open><summary>Export MP4 clip</summary>
-                  <div class="clip-controls"><button id="clip-mark-in" class="button quiet" type="button" disabled>Mark clip start</button><button id="clip-mark-out" class="button quiet" type="button" disabled>Mark clip end</button><span id="clip-selection-label" class="muted">Select contiguous recorded footage · Up to 1 hour / 256 MB per clip.</span></div>
+                  <div class="clip-controls"><button id="clip-mark-in" class="button quiet" type="button" disabled>Mark clip start</button><button id="clip-mark-out" class="button quiet" type="button" disabled>Mark clip end</button><span id="clip-selection-label" class="muted">Select contiguous recorded footage · Up to 1 hour / 256 MiB per clip.</span></div>
                   <div class="playback-form export-form"><div><label for="clip-start">Clip start · UTC</label><input id="clip-start" type="datetime-local" step="0.001" disabled></div><div class="duration-field"><label for="playback-duration">Seconds</label><input id="playback-duration" type="number" min="1" max="3600" step="1" value="60" disabled></div><a id="download-recording" class="button secondary disabled" aria-disabled="true" tabindex="-1">Prepare MP4 clip</a></div>
+                  <div id="clip-duration-presets" class="clip-controls" role="group" aria-label="Clip duration presets">
+                    <button id="clip-duration-60" class="button quiet" type="button" aria-pressed="false" disabled>1 min</button>
+                    <button id="clip-duration-300" class="button quiet" type="button" aria-pressed="false" disabled>5 min</button>
+                    <button id="clip-duration-900" class="button quiet" type="button" aria-pressed="false" disabled>15 min</button>
+                    <button id="clip-duration-1800" class="button quiet" type="button" aria-pressed="false" disabled>30 min</button>
+                    <button id="clip-duration-3600" class="button quiet" type="button" aria-pressed="false" disabled>1 hour</button>
+                  </div>
                   <p id="export-message" class="form-message" role="status" aria-live="polite">Choose clip start and duration, then prepare the MP4.</p>
                 </details>
               </div>

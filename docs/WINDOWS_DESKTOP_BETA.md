@@ -12,7 +12,8 @@ and legacy migration results. Earlier public per-user installers do not gain
 these capabilities from this source change; see the
 [unattended recording status](WINDOWS_UNATTENDED_RECORDING.md).
 
-Download the Windows installer from [public GitHub Releases](https://github.com/mkurtgerald/K5-Vision/releases).
+Obtain the Windows installer and matching qualification information directly
+from the originating K5 chat.
 Use the release notes and matching source revision, installer hash and Windows
 qualification receipt to identify its supported features. The new workspace
 requires its own passing receipt; an earlier installer does not qualify it.
@@ -119,8 +120,12 @@ successful restart migration before it becomes active; see
 Choose **Latest recording**, or open **History** and use **15 min**, **1 hour**,
 **24 hours** or an explicit UTC interval. Select a recorded interval or scrub the
 timeline to play it; a gap contains no video. Use **Mark clip start** and
-**Mark clip end**, or edit the start and length, then **Save MP4 clip**. Each clip
-must stay inside one available interval and be at most five minutes.
+**Mark clip end**, or edit the start and length, then **Prepare MP4 clip**. Use the 1-minute, 5-minute, 15-minute, 30-minute or
+1-hour buttons to set the duration without changing the selected start. Custom
+durations remain available in **Seconds**. Each clip must stay inside contiguous
+recorded footage and be at most one hour and 256 MiB. Higher-bitrate footage can
+reach the byte limit before one hour. Preparation verifies the complete MP4
+before **Save MP4 clip** downloads it.
 
 The installer includes the local person detector and its model. Administrators
 can enable **Detect people on this camera**, set **Minimum confidence** and choose

@@ -11,9 +11,8 @@ per-user installers have different behavior. See the
 [unattended recording status](WINDOWS_UNATTENDED_RECORDING.md).
 
 For installation, ONVIF account/profile setup and direct RTSP stream setup, follow the
-[Windows desktop guide](WINDOWS_DESKTOP_BETA.md). Download installers from
-[public GitHub Releases](https://github.com/mkurtgerald/K5-Vision/releases) and
-check the release's matching Windows qualification receipt for this workflow.
+[Windows desktop guide](WINDOWS_DESKTOP_BETA.md). Obtain the installer and its
+matching Windows qualification information from the originating K5 chat.
 
 ## Watch the site
 
@@ -78,13 +77,17 @@ investigation; playback success does not prove accurate or continuous chronology
 
 1. Open an available interval and move playback to the desired beginning.
    Choose **Mark clip start**.
-2. Move to the desired end and choose **Mark clip end**. You can also edit
-   **Start · UTC** and **Seconds**.
-3. Check the displayed clip interval and select **Save MP4 clip**. Open the
-   downloaded MP4 in an independent player to check its scene and duration.
+2. Move to the desired end and choose **Mark clip end**. Alternatively, choose
+   **1 min**, **5 min**, **15 min**, **30 min** or **1 hour** to set the duration
+   from the selected start. You can also edit **Start · UTC** and **Seconds**.
+   An unavailable interval displays an error; the preset never shortens the clip.
+3. Check the displayed interval and select **Prepare MP4 clip**. K5 verifies the
+   complete file before **Save MP4 clip** downloads it. Open the downloaded MP4
+   in an independent player to check its scene and duration.
 
-A clip must remain inside one available recording interval and last from one
-second to five minutes. The save action downloads recorded video; it does not
+A clip must remain inside contiguous recorded footage and last from one second
+to one hour, with a maximum file size of 256 MiB. Higher-bitrate footage can reach
+the byte limit before the duration limit. The save action downloads recorded video; it does not
 create footage across a gap. Storage retention still applies to source recordings.
 Keep downloaded footage private and follow the site's recording policy.
 
