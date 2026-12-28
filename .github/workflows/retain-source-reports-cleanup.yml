@@ -1,0 +1,67 @@
+name: Remove exact retained source reports
+on:
+  push:
+    branches: [codex/retain-source-reports-20261228]
+permissions:
+  contents: read
+concurrency:
+  group: k5-retained-source-reports-20261228
+  cancel-in-progress: false
+jobs:
+  cleanup:
+    runs-on: windows-2025
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      K5_RETAINED_REPORTS: '7'
+    steps:
+      - name: Verify retained identities, disable publisher, remove only exact reports
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          try {
+            if($env:GITHUB_REPOSITORY -cne 'mkurtgerald/K5-Vision' -or $env:GITHUB_REF -cne 'refs/heads/codex/retain-source-reports-20261228' -or $env:GITHUB_EVENT_NAME -cne 'push' -or $env:K5_RETAINED_REPORTS -cne '7'){throw 'Approved retained-report context differs'}
+            $api='https://api.github.com/repos/mkurtgerald/K5-Vision'
+            $headers=@{Authorization=('Bearer '+$env:GH_TOKEN);Accept='application/vnd.github+json';'X-GitHub-Api-Version'='2022-11-28'}
+            $expected='[{"id":17386554873,"name":"machine-admission-50678328520","size":895,"digest":"sha256:d92f27e51b2a223f308825130b891378addb7045af3f70ef26620a45f24185bd"},{"id":17386859049,"name":"native-legacy-profiles-50678328520","size":1450,"digest":"sha256:3c3d7dff1caf397892a45ef538f0c08bd86f00260d49fb0b6eee4439ed990791"},{"id":17387326834,"name":"native-clock-storage-pins-50678328520","size":1580,"digest":"sha256:9ce459d33340f13f33df0863309566e0ef3937cb8169e47f34bafd54096923cf"},{"id":17387435774,"name":"native-directory-pin-50678328520","size":857,"digest":"sha256:62752a1059efd9e6fb3da264277762d6ffb16b53d62a2f818a946acd83f184b8"},{"id":17387500944,"name":"client-singleton-50678328520","size":295,"digest":"sha256:ae67e9319c8bd0c8f1c94222771068eddf2c9ae22e1bb2aee890e5b645022eb2"},{"id":17387575093,"name":"recorder-wire-50678328520","size":821,"digest":"sha256:549e381536b3a0b4c3a3c58ac1d93f73f46b5b70cdf0ae2a08fe9a5ee6ba7b9e"},{"id":17387640365,"name":"browser-dispatch-50678328520","size":420,"digest":"sha256:0ad18d47b7d33ab2060198b622a3fa356a4cb92373e9ccc3b764ae518c7c3fda"}]' | ConvertFrom-Json
+            function Read-Api([string]$route) { Invoke-RestMethod -Uri ($api+$route) -Headers $headers -MaximumRedirection 0 -TimeoutSec 30 }
+            function Read-Artifact([long]$identifier) {
+              try { Read-Api ('/actions/artifacts/'+$identifier) }
+              catch { if([int]$_.Exception.Response.StatusCode -eq 404){return $null};throw 'Artifact metadata unavailable' }
+            }
+            function Assert-Artifact($actual,$wanted) {
+              if($null -eq $actual -or $actual.id -ne $wanted.id -or $actual.name -cne $wanted.name -or $actual.size_in_bytes -ne $wanted.size -or $actual.digest -cne $wanted.digest -or $actual.expired -ne $false -or $actual.workflow_run.id -ne 50678328520 -or $actual.workflow_run.head_sha -cne 'f90a08f4c5d0019b39280061610cc9fac0e08068'){throw 'Retained artifact identity differs'}
+            }
+            $live=Read-Api '/actions/artifacts?per_page=100'
+            $authorized=@($expected | ForEach-Object {$_.id})
+            if($live.total_count -ne @($live.artifacts).Count -or @($live.artifacts | Where-Object {$_.id -notin $authorized}).Count -ne 0){throw 'Unretained artifacts are outside this cleanup'}
+            $present=@()
+            foreach($wanted in $expected){$actual=Read-Artifact $wanted.id;if($null -ne $actual){Assert-Artifact $actual $wanted;$present+=,$wanted}}
+            # Exercise the scope guard against changed identity, size, digest and provenance.
+            $controls=0
+            foreach($wanted in $present){
+              $actual=Read-Artifact $wanted.id;Assert-Artifact $actual $wanted
+              foreach($field in @('id','name','size','digest')){
+                $bad=[pscustomobject]@{id=$wanted.id;name=$wanted.name;size=$wanted.size;digest=$wanted.digest}
+                switch($field){'id'{$bad.id=0};'name'{$bad.name='unretained'};'size'{$bad.size=0};'digest'{$bad.digest='sha256:'+('0'*64)}}
+                $rejected=$false;try{Assert-Artifact $actual $bad}catch{$rejected=$true}
+                if(-not $rejected){throw 'Scope guard negative control failed'};$controls++
+              }
+            }
+            $workflow=Read-Api '/actions/workflows/426223114'
+            if($workflow.id -ne 426223114 -or $workflow.path -cne '.github/workflows/windows-service-compile.yml' -or $workflow.state -notin @('active','disabled_manually','disabled_inactivity')){throw 'Exact artifact publisher differs'}
+            if($workflow.state -eq 'active'){Invoke-RestMethod -Method Put -Uri ($api+'/actions/workflows/426223114/disable') -Headers $headers -MaximumRedirection 0 -TimeoutSec 30 | Out-Null}
+            $removed=0
+            foreach($wanted in $present){
+              $actual=Read-Artifact $wanted.id;if($null -eq $actual){continue};Assert-Artifact $actual $wanted
+              Invoke-RestMethod -Method Delete -Uri ($api+'/actions/artifacts/'+$wanted.id) -Headers $headers -MaximumRedirection 0 -TimeoutSec 30 | Out-Null
+              $removed++;Start-Sleep -Milliseconds 1050
+            }
+            $remaining=Read-Api '/actions/artifacts?per_page=100'
+            $workflow=Read-Api '/actions/workflows/426223114'
+            if($remaining.total_count -ne 0 -or $workflow.state -notin @('disabled_manually','disabled_inactivity')){throw 'Final retained-report cleanup state differs'}
+            @{retained_scope_absent=7;removed_this_run=$removed;remaining=0;publisher_disabled=$true;negative_controls=$controls} | ConvertTo-Json -Compress
+          } catch { Write-Output '{"retained_report_cleanup":false}';exit 1 }
