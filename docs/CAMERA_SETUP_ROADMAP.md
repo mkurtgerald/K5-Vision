@@ -110,3 +110,26 @@ donor code or dependencies still require provenance and licensing review.
 
 The same private source/profile model should support the planned
 [adaptive wall display streams](VIDEO_WALL_ROADMAP.md#3-adaptive-display-streams).
+
+## Next recording increment: pre-event capture
+
+Current recording policy still has zero pre-event capture. The next target is
+up to two seconds of original encoded video buffered inside the existing
+recording worker. Available depth depends on keyframes and the admitted memory
+budget; a warming or unavailable buffer must be reported accurately.
+
+Reuse the pinned donor's H.264 and fMP4 recorder. Keep original presentation,
+decode and UTC timestamps, evict buffered units by monotonic age, and bound
+memory per camera and across the recorder. Replaying a captured keyframe group
+and switching to live units must preserve ordering without duplicates.
+
+Source changes, pauses, storage blocks, mode changes, restarts and timestamp
+discontinuities clear the buffer. The armed buffering state must remain separate
+from the master recording pause. This work needs a reviewed donor revision and
+new native Windows qualification before the product can offer pre-event capture.
+
+Acceptance requires independently decoded pre-trigger markers, keyframe and
+B-frame correctness, repeated triggers, memory-pressure handling, stale-source
+isolation, forward/backward Windows clock corrections, honest recording gaps
+and an unaffected second continuous camera. Existing clock and monotonic
+retention behavior remain mandatory.

@@ -30,10 +30,7 @@ def long_clip(request, tmp_path_factory):
     duration = request.param
     root = tmp_path_factory.mktemp("long-export")
     path = root / f"generated-{duration}.mp4"
-    final_frame = (
-        "drawbox=x=0:y=0:w=iw:h=ih:color=red:t=fill:"
-        f"enable='gte(t,{duration - 1})'"
-    )
+    final_frame = f"drawbox=x=0:y=0:w=iw:h=ih:color=red:t=fill:enable='gte(t,{duration - 1})'"
     subprocess.run(
         [
             ffmpeg,

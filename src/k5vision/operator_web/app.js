@@ -1957,7 +1957,7 @@
         }
         const phase = EXPORT_PHASES[job.phase] || "Preparing the MP4…";
         const progress = Number.isSafeInteger(job.bytes) && job.bytes > 0 && job.bytes <= 256 * 1024 * 1024
-          ? ` ${(job.bytes / (1024 * 1024)).toFixed(1)} MB processed.` : "";
+          ? ` ${(job.bytes / (1024 * 1024)).toFixed(1)} MiB processed.` : "";
         message("export-message", `${phase}${progress} Recording and playback continue.`);
         if (performance.now() >= deadline) throw new Error("Export preparation timed out");
         await new Promise((resolve) => {

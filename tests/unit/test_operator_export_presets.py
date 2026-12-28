@@ -36,9 +36,7 @@ _SECONDS = (60, 300, 900, 1800, 3600)
 @pytest.mark.parametrize("role", ["operator", "viewer"])
 def test_duration_presets_keep_start_and_reject_gaps_without_preparing(role):
     browser_api = pytest.importorskip("playwright.sync_api")
-    channel = os.getenv(
-        "K5_OPERATOR_BROWSER_CHANNEL", "msedge" if os.name == "nt" else "chromium"
-    )
+    channel = os.getenv("K5_OPERATOR_BROWSER_CHANNEL", "msedge" if os.name == "nt" else "chromium")
     assets = Path(__file__).resolve().parents[2] / "src/k5vision/operator_web"
     account = {"username": "fixture-preset-user", "role": role}
     start = datetime.now(UTC).replace(microsecond=0) - timedelta(hours=2)
@@ -88,12 +86,8 @@ def test_duration_presets_keep_start_and_reject_gaps_without_preparing(role):
             )
             page = context.new_page()
             page.set_default_timeout(10_000)
-            page.on(
-                "download", lambda download: downloads.append(download.suggested_filename)
-            )
-            page.on(
-                "pageerror", lambda _error: errors.append("uncaught_preset_script_error")
-            )
+            page.on("download", lambda download: downloads.append(download.suggested_filename))
+            page.on("pageerror", lambda _error: errors.append("uncaught_preset_script_error"))
 
             def intercept(route):
                 if _UI._operator_asset(route, assets):
@@ -103,13 +97,9 @@ def test_duration_presets_keep_start_and_reject_gaps_without_preparing(role):
                 status, data = 200, {}
                 if path == "/api/v1/auth/login":
                     data = {
-                        "session_token": (
-                            "generated-export-preset-session-token-000000000000000"
-                        ),
+                        "session_token": ("generated-export-preset-session-token-000000000000000"),
                         "account": account,
-                        "expires_at": (
-                            datetime.now(UTC) + timedelta(minutes=5)
-                        ).isoformat(),
+                        "expires_at": (datetime.now(UTC) + timedelta(minutes=5)).isoformat(),
                         "expires_in_seconds": 300,
                     }
                 elif path == "/api/v1/auth/me":
@@ -117,7 +107,7 @@ def test_duration_presets_keep_start_and_reject_gaps_without_preparing(role):
                 elif path == "/api/v1/operator/status":
                     data = {
                         "worker_status": "ready",
-                        "server_utc": datetime.now(UTC).isoformat(),
+                        "server_utc": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
                         "clock": {"status": "observing", "sync_verified": False},
                     }
                 elif path == "/api/v1/operator/cameras":
@@ -160,9 +150,8 @@ def test_duration_presets_keep_start_and_reject_gaps_without_preparing(role):
                 )
 
             def export_response(response):
-                return (
-                    response.request.method == "POST"
-                    and urlsplit(response.url).path.endswith("/exports")
+                return response.request.method == "POST" and urlsplit(response.url).path.endswith(
+                    "/exports"
                 )
 
             page.route("**/*", intercept)
@@ -170,14 +159,10 @@ def test_duration_presets_keep_start_and_reject_gaps_without_preparing(role):
             page.locator("#username").fill(account["username"])
             page.locator("#password").fill("generated-human-account-password")
             page.locator("#sign-in-button").click()
-            page.locator(
-                f'[data-camera-id="{_CAMERA}"] [data-wall-action="recordings"]'
-            ).click()
+            page.locator(f'[data-camera-id="{_CAMERA}"] [data-wall-action="recordings"]').click()
             expect = browser_api.expect
             expect(page.locator("#history-count")).to_have_text("1")
-            buttons = [
-                page.locator(f"#clip-duration-{seconds}") for seconds in _SECONDS
-            ]
+            buttons = [page.locator(f"#clip-duration-{seconds}") for seconds in _SECONDS]
             for button in buttons:
                 expect(button).to_be_disabled()
             page.locator(".history-item").first.click()
@@ -225,18 +210,14 @@ def test_duration_presets_keep_start_and_reject_gaps_without_preparing(role):
 
                 page.locator("#playback-duration").fill("3601")
                 expect(link).to_have_attribute("aria-disabled", "true")
-                expect(page.locator("#export-message")).to_contain_text(
-                    "1 to 3600 seconds"
-                )
+                expect(page.locator("#export-message")).to_contain_text("1 to 3600 seconds")
                 link.click(force=True)
                 assert len(prepared) == 2
                 assert page.locator("#clip-start").input_value() == clip_start
 
                 page.locator(".camera-item").filter(has_text="No footage").click()
                 expect(page.locator("#history-count")).to_have_text("0")
-                expect(page.locator("#history-message")).to_contain_text(
-                    "No recorded video"
-                )
+                expect(page.locator("#history-message")).to_contain_text("No recorded video")
                 expect(page.locator("#clip-start")).to_have_value("")
                 assert link.get_attribute("href") is None
                 for button in buttons:
@@ -259,9 +240,7 @@ def test_duration_presets_keep_start_and_reject_gaps_without_preparing(role):
                 track = page.get_by_role("slider", name="Recording time in UTC")
                 track.focus()
                 track.press("Home")
-                expect(page.locator("#playback-message")).to_contain_text(
-                    "No playable recording"
-                )
+                expect(page.locator("#playback-message")).to_contain_text("No playable recording")
                 for button in buttons:
                     expect(button).to_be_disabled()
 
