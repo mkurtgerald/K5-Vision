@@ -40,7 +40,7 @@ jobs:
             if($live.total_count -ne @($live.artifacts).Count -or @($live.artifacts | Where-Object {$_.id -notin $authorized}).Count -ne 0){throw 'Unretained artifacts are outside this cleanup'}
             $present=@()
             foreach($wanted in $expected){$actual=Read-Artifact $wanted.id;if($null -ne $actual){Assert-Artifact $actual $wanted;$present+=,$wanted}}
-            # Exercise the scope guard against changed identity, size, digest and provenance.
+            # Exercise the scope guard against changed identity, name, size and digest.
             $controls=0
             foreach($wanted in $present){
               $actual=Read-Artifact $wanted.id;Assert-Artifact $actual $wanted
@@ -54,7 +54,11 @@ jobs:
             $workflow=Read-Api '/actions/workflows/426223114'
             if($workflow.id -ne 426223114 -or $workflow.path -cne '.github/workflows/windows-service-compile.yml' -or $workflow.state -notin @('active','disabled_manually','disabled_inactivity')){throw 'Exact artifact publisher differs'}
             if($workflow.state -eq 'active'){Invoke-RestMethod -Method Put -Uri ($api+'/actions/workflows/426223114/disable') -Headers $headers -MaximumRedirection 0 -TimeoutSec 30 | Out-Null}
-            $removed=0
+            foreach($status in @('queued','in_progress','waiting','requested','pending')){
+            $runs=Read-Api ('/actions/workflows/426223114/runs?status='+$status+'&per_page=100')
+            if($runs.total_count -ne 0){throw 'Artifact publisher still has an active run'}
+          }
+          $removed=0
             foreach($wanted in $present){
               $actual=Read-Artifact $wanted.id;if($null -eq $actual){continue};Assert-Artifact $actual $wanted
               Invoke-RestMethod -Method Delete -Uri ($api+'/actions/artifacts/'+$wanted.id) -Headers $headers -MaximumRedirection 0 -TimeoutSec 30 | Out-Null
